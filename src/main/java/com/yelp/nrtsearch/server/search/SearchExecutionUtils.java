@@ -13,13 +13,12 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.yelp.nrtsearch.server.handler;
+package com.yelp.nrtsearch.server.search;
 
 import com.google.common.collect.Lists;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.yelp.nrtsearch.server.facet.DrillSidewaysImpl;
 import com.yelp.nrtsearch.server.facet.FacetTopDocs;
-import com.yelp.nrtsearch.server.grpc.Blender;
 import com.yelp.nrtsearch.server.grpc.DeadlineUtils;
 import com.yelp.nrtsearch.server.grpc.FacetResult;
 import com.yelp.nrtsearch.server.grpc.ProfileResult;
@@ -28,22 +27,17 @@ import com.yelp.nrtsearch.server.grpc.SearchResponse;
 import com.yelp.nrtsearch.server.grpc.SearchResponse.Hit;
 import com.yelp.nrtsearch.server.grpc.SearchResponse.Hit.CompositeFieldValue;
 import com.yelp.nrtsearch.server.grpc.TotalHits;
+import com.yelp.nrtsearch.server.handler.SearchHandler;
+import com.yelp.nrtsearch.server.handler.stream.SearchStreamHandler;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.ShardState;
-import com.yelp.nrtsearch.server.search.FetchTasks;
-import com.yelp.nrtsearch.server.search.SearchContext;
+import com.yelp.nrtsearch.server.rescore.RescoreTask;
 import com.yelp.nrtsearch.server.search.SearchCutoffWrapper.CollectionTimeoutException;
-import com.yelp.nrtsearch.server.search.SearcherResult;
-import com.yelp.nrtsearch.server.search.collectors.DocCollector;
-import com.yelp.nrtsearch.server.search.multiretriever.MultiRetrieverContext;
-import com.yelp.nrtsearch.server.search.multiretriever.RetrieverContext;
-import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderOperation;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.score.BlendedScoreDoc;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -70,10 +64,6 @@ public class SearchExecutionUtils {
   private static final ExecutorService DIRECT_EXECUTOR = MoreExecutors.newDirectExecutorService();
 
   private SearchExecutionUtils() {}
-
-  /** Return value of {@link #executeMultiRetriever}. */
-  public record MultiRetrieverResult(
-      TopDocs topDocs, boolean hadTimeout, boolean terminatedEarly) {}
 
   /**
    * Runs {@link org.apache.lucene.search.IndexSearcher#search} against the search context query and
@@ -163,181 +153,126 @@ public class SearchExecutionUtils {
   }
 
   /**
-   * Execute per-retriever searches in parallel, apply optional per-retriever L1 rescoring, then
-   * blend the results into a single ranked TopDocs.
+   * Run the recall phase of a search: find the top hits and run the aggregations (facets and
+   * collectors), filling the collector results and the timeout flags of the response. Dispatches
+   * between the multi-retriever recall and the plain query recall, which are separate paths.
    *
-   * @param searchExecutor executor to run the per-retriever searches on
+   * @param hitsToLog number of hits to log to account for when sizing a multi-retriever blend
+   *     window. See {@link MultiRetrieverSearch#recall}.
+   * @param handlerName name of the calling handler, for deadline check labels
+   * @return hits found by the recall phase
    */
-  public static MultiRetrieverResult executeMultiRetriever(
+  public static TopDocs recall(
       SearchContext searchContext,
-      IndexSearcher searcher,
-      ExecutorService searchExecutor,
-      SearchResponse.Diagnostics.Builder diagnostics,
-      ProfileResult.Builder profileResultBuilder)
-      throws InterruptedException {
-    return executeMultiRetriever(
-        searchContext,
-        searcher,
-        searchExecutor,
-        diagnostics,
-        profileResultBuilder,
-        searchContext.getHitsToLog());
-  }
-
-  /**
-   * Execute per-retriever searches in parallel, apply optional per-retriever L1 rescoring, then
-   * blend the results into a single ranked TopDocs.
-   *
-   * @param searchExecutor executor to run the per-retriever searches on
-   * @param hitsToLog number of hits to log to account for when sizing the blend window. Normally
-   *     {@link SearchContext#getHitsToLog()}, but the query-then-fetch streaming search flow builds
-   *     its context with an unbounded logging limit, so it passes the limit from the request
-   *     instead.
-   */
-  public static MultiRetrieverResult executeMultiRetriever(
-      SearchContext searchContext,
-      IndexSearcher searcher,
+      SearcherTaxonomyManager.SearcherAndTaxonomy s,
+      IndexState indexState,
+      ShardState shardState,
+      SearchRequest searchRequest,
       ExecutorService searchExecutor,
       SearchResponse.Diagnostics.Builder diagnostics,
       ProfileResult.Builder profileResultBuilder,
-      int hitsToLog)
-      throws InterruptedException {
-    MultiRetrieverContext multiRetrieverContext = searchContext.getMultiRetrieverContext();
-    LinkedHashMap<String, RetrieverContext> retrieverContexts =
-        new LinkedHashMap<>(multiRetrieverContext.getRetrieverContextMap());
+      int hitsToLog,
+      String handlerName)
+      throws IOException, InterruptedException {
+    long searchStartTime = System.nanoTime();
 
-    record RetrieverResult(
-        TopDocs topDocs,
-        double searchTimeMs,
-        double rescoreTimeMs,
-        boolean hadTimeout,
-        boolean terminatedEarly) {}
-
-    LinkedHashMap<String, Future<RetrieverResult>> retrieverFutures = new LinkedHashMap<>();
-    for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
-      String name = entry.getKey();
-      RetrieverContext retrieverContext = entry.getValue();
-      retrieverFutures.put(
-          name,
-          searchExecutor.submit(
-              () -> {
-                DocCollector docCollector = retrieverContext.getDocCollector();
-                long searchStart = System.nanoTime();
-                SearcherResult result =
-                    searcher.search(retrieverContext.getQuery(), docCollector.getWrappedManager());
-                TopDocs topDocs = result.getTopDocs();
-                double searchTimeMs = (System.nanoTime() - searchStart) / 1_000_000.0;
-
-                double rescoreTimeMs = 0;
-                if (retrieverContext.getRescoreTask() != null) {
-                  long rescoreStart = System.nanoTime();
-                  topDocs = retrieverContext.getRescoreTask().rescore(topDocs, searchContext);
-                  rescoreTimeMs = (System.nanoTime() - rescoreStart) / 1_000_000.0;
-                  topDocs =
-                      SearchHandler.getHitsFromOffset(topDocs, 0, retrieverContext.getTopHits());
-                }
-                return new RetrieverResult(
-                    topDocs,
-                    searchTimeMs,
-                    rescoreTimeMs,
-                    docCollector.hadTimeout(),
-                    docCollector.terminatedEarly());
-              }));
+    boolean multiRetriever = searchContext.getMultiRetrieverContext() != null;
+    TopDocs hits;
+    if (multiRetriever) {
+      hits =
+          MultiRetrieverSearch.recall(
+              searchContext,
+              s,
+              indexState,
+              shardState,
+              searchRequest,
+              searchExecutor,
+              diagnostics,
+              profileResultBuilder,
+              hitsToLog,
+              handlerName);
+    } else {
+      hits =
+          executeQueryRecall(
+              searchContext,
+              s,
+              indexState,
+              shardState,
+              searchRequest,
+              diagnostics,
+              profileResultBuilder);
     }
 
-    // Compute the blend window to cover rescorer windows and hits to log.
-    // L2 rescorer then trims to the final topHits window.
-    int blendTopHits =
-        DocCollector.computeNumHitsToCollect(
-            searchContext.getStartHit(),
-            searchContext.getTopHits(),
-            hitsToLog,
-            searchContext.getRescorers());
+    diagnostics.setFirstPassSearchTimeMs(((System.nanoTime() - searchStartTime) / 1000000.0));
 
-    LinkedHashMap<String, RetrieverResult> retrieverResults = new LinkedHashMap<>();
-    boolean anyRetrieverHadTimeout = false;
-    boolean anyRetrieverTerminatedEarly = false;
-    for (Map.Entry<String, Future<RetrieverResult>> entry : retrieverFutures.entrySet()) {
-      String name = entry.getKey();
-      try {
-        RetrieverResult result = entry.getValue().get();
-        retrieverResults.put(name, result);
-        anyRetrieverHadTimeout |= result.hadTimeout();
-        anyRetrieverTerminatedEarly |= result.terminatedEarly();
-      } catch (ExecutionException e) {
-        Throwable cause = e.getCause() != null ? e.getCause() : e;
-        throw new RuntimeException("Retriever '" + name + "' failed: " + cause.getMessage(), cause);
-      }
+    DeadlineUtils.checkDeadline(handlerName + ": post recall", diagnostics, "SEARCH");
+
+    if (profileResultBuilder != null && !multiRetriever) {
+      searchContext.getCollector().maybeAddProfiling(profileResultBuilder);
     }
+    return hits;
+  }
 
-    DeadlineUtils.checkDeadline("SearchHandler: post retriever recall", diagnostics, "SEARCH");
-
-    LinkedHashMap<String, TopDocs> retrieverTopDocs = new LinkedHashMap<>();
-    retrieverResults.forEach((name, result) -> retrieverTopDocs.put(name, result.topDocs()));
-
-    long blendStartTime = System.nanoTime();
-    Blender blender = multiRetrieverContext.getBlender();
-    float minScore = blender.hasMinScore() ? blender.getMinScore() : BlenderOperation.NO_MIN_SCORE;
-    TopDocs blendedHits =
-        multiRetrieverContext
-            .getBlenderOperation()
-            .blend(retrieverTopDocs, retrieverContexts, 0, blendTopHits, minScore);
-    double blenderTimeMs = (System.nanoTime() - blendStartTime) / 1_000_000.0;
-
-    // Populate per-retriever diagnostics
-    SearchResponse.Diagnostics.MultiRetrieverDiagnostics.Builder multiRetrieverDiagnosticsBuilder =
-        diagnostics.getMultiRetrieverDiagnosticsBuilder();
-    for (Map.Entry<String, RetrieverResult> entry : retrieverResults.entrySet()) {
-      String name = entry.getKey();
-      RetrieverResult retrieverResult = entry.getValue();
-      RetrieverContext.RetrieverType type = retrieverContexts.get(name).getRetrieverType();
-      org.apache.lucene.search.TotalHits luceneTotalHits = retrieverResult.topDocs().totalHits;
-      TotalHits totalHits =
-          TotalHits.newBuilder()
-              .setRelation(TotalHits.Relation.valueOf(luceneTotalHits.relation().name()))
-              .setValue(luceneTotalHits.value())
-              .build();
-      SearchResponse.Diagnostics.RetrieverDiagnostics.Builder retrieverDiagBuilder;
-      if (type == RetrieverContext.RetrieverType.KNN) {
-        // Preserve vectorDiagnostics already set by SearchRequestProcessor, then add timing
-        retrieverDiagBuilder =
-            multiRetrieverDiagnosticsBuilder
-                .getRetrieverDiagnosticsOrDefault(
-                    name, SearchResponse.Diagnostics.RetrieverDiagnostics.getDefaultInstance())
-                .toBuilder()
-                .setSearchTimeMs(retrieverResult.searchTimeMs());
-      } else {
-        retrieverDiagBuilder =
-            SearchResponse.Diagnostics.RetrieverDiagnostics.newBuilder()
-                .setSearchTimeMs(retrieverResult.searchTimeMs());
-      }
-      if (retrieverResult.rescoreTimeMs() > 0) {
-        retrieverDiagBuilder.setRescoreTimeMs(retrieverResult.rescoreTimeMs());
-      }
-      retrieverDiagBuilder.setTotalHits(totalHits);
-      retrieverDiagBuilder.setHitTimeout(retrieverResult.hadTimeout());
-      retrieverDiagBuilder.setTerminatedEarly(retrieverResult.terminatedEarly());
-      multiRetrieverDiagnosticsBuilder.putRetrieverDiagnostics(name, retrieverDiagBuilder.build());
+  /** Recall for a request without retrievers: run the context query with the context collector. */
+  private static TopDocs executeQueryRecall(
+      SearchContext searchContext,
+      SearcherTaxonomyManager.SearcherAndTaxonomy s,
+      IndexState indexState,
+      ShardState shardState,
+      SearchRequest searchRequest,
+      SearchResponse.Diagnostics.Builder diagnostics,
+      ProfileResult.Builder profileResultBuilder)
+      throws IOException {
+    SearcherResult searcherResult;
+    if (!searchRequest.getFacetsList().isEmpty()) {
+      searcherResult =
+          runDrillSidewaysSearch(
+              s,
+              indexState,
+              shardState,
+              searchContext,
+              searchRequest,
+              diagnostics,
+              profileResultBuilder,
+              null);
+    } else {
+      searcherResult = executeSearch(s.searcher(), searchContext);
     }
-    multiRetrieverDiagnosticsBuilder.setBlenderTimeMs(blenderTimeMs);
+    searchContext.getResponseBuilder().putAllCollectorResults(searcherResult.getCollectorResults());
+    searchContext.getResponseBuilder().setHitTimeout(searchContext.getCollector().hadTimeout());
+    searchContext
+        .getResponseBuilder()
+        .setTerminatedEarly(searchContext.getCollector().terminatedEarly());
+    return searcherResult.getTopDocs();
+  }
 
-    // Add per-retriever profiling stats
-    if (profileResultBuilder != null) {
-      ProfileResult.MultiRetrieverProfileResult.Builder multiRetrieverProfileBuilder =
-          profileResultBuilder.getMultiRetrieverProfileResultBuilder();
-      for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
-        String name = entry.getKey();
-        ProfileResult.Builder retrieverProfile =
-            multiRetrieverProfileBuilder
-                .getRetrieverProfileResultsOrDefault(name, ProfileResult.getDefaultInstance())
-                .toBuilder();
-        entry.getValue().getDocCollector().maybeAddProfiling(retrieverProfile);
-        multiRetrieverProfileBuilder.putRetrieverProfileResults(name, retrieverProfile.build());
-      }
+  /**
+   * Apply the top level rescorers of the search context to the hits, in order, recording the time
+   * each took in the diagnostics.
+   *
+   * @param handlerName name of the calling handler, for deadline check labels
+   * @return rescored hits, or the given hits if there are no rescorers
+   */
+  public static TopDocs rescore(
+      SearchContext searchContext,
+      TopDocs hits,
+      SearchResponse.Diagnostics.Builder diagnostics,
+      String handlerName)
+      throws IOException {
+    if (searchContext.getRescorers().isEmpty()) {
+      return hits;
     }
-
-    return new MultiRetrieverResult(
-        blendedHits, anyRetrieverHadTimeout, anyRetrieverTerminatedEarly);
+    long rescoreStartTime = System.nanoTime();
+    for (RescoreTask rescorer : searchContext.getRescorers()) {
+      long startNS = System.nanoTime();
+      hits = rescorer.rescore(hits, searchContext);
+      long endNS = System.nanoTime();
+      diagnostics.putRescorersTimeMs(rescorer.getName(), (endNS - startNS) / 1000000.0);
+      DeadlineUtils.checkDeadline(
+          handlerName + ": post " + rescorer.getName(), diagnostics, "SEARCH");
+    }
+    diagnostics.setRescoreTimeMs(((System.nanoTime() - rescoreStartTime) / 1000000.0));
+    return hits;
   }
 
   /**

@@ -922,19 +922,18 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   @Test
   public void testComputeRetrieverNumHitsToCollect() {
     Retriever noRescorer = textRetriever(500);
-    assertEquals(500, SearchRequestProcessor.computeRetrieverNumHitsToCollect(500, noRescorer));
+    assertEquals(500, MultiRetrieverSearch.computeRetrieverNumHitsToCollect(500, noRescorer));
 
     // Rescorer windowSize > topHits: numHitsToCollect = windowSize
     Retriever withLargeWindow =
         textRetriever(500).toBuilder().setRescorer(constantScoreRescorer(7.0, 15000, "l1")).build();
     assertEquals(
-        15000, SearchRequestProcessor.computeRetrieverNumHitsToCollect(500, withLargeWindow));
+        15000, MultiRetrieverSearch.computeRetrieverNumHitsToCollect(500, withLargeWindow));
 
     // Rescorer windowSize <= topHits: numHitsToCollect = topHits
     Retriever withSmallWindow =
         textRetriever(500).toBuilder().setRescorer(constantScoreRescorer(7.0, 100, "l1")).build();
-    assertEquals(
-        500, SearchRequestProcessor.computeRetrieverNumHitsToCollect(500, withSmallWindow));
+    assertEquals(500, MultiRetrieverSearch.computeRetrieverNumHitsToCollect(500, withSmallWindow));
   }
 
   @Test

@@ -28,19 +28,17 @@ import com.yelp.nrtsearch.server.grpc.SearchResponse;
 import com.yelp.nrtsearch.server.grpc.SearchResponse.SearchState;
 import com.yelp.nrtsearch.server.grpc.StreamSearchRequest;
 import com.yelp.nrtsearch.server.grpc.StreamSearchResponse;
-import com.yelp.nrtsearch.server.handler.SearchExecutionUtils;
 import com.yelp.nrtsearch.server.handler.SearchHandler;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.ShardState;
 import com.yelp.nrtsearch.server.innerhit.InnerHitFetchTask;
 import com.yelp.nrtsearch.server.logging.HitsLoggerFetchTask;
 import com.yelp.nrtsearch.server.monitoring.SearchResponseCollector;
-import com.yelp.nrtsearch.server.rescore.RescoreTask;
 import com.yelp.nrtsearch.server.search.FetchTasks;
 import com.yelp.nrtsearch.server.search.FieldFetchContext;
 import com.yelp.nrtsearch.server.search.SearchContext;
+import com.yelp.nrtsearch.server.search.SearchExecutionUtils;
 import com.yelp.nrtsearch.server.search.SearchRequestProcessor;
-import com.yelp.nrtsearch.server.search.SearcherResult;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.server.warming.Warmer;
 import io.grpc.Status;
@@ -268,105 +266,22 @@ public class SearchStreamHandler
       }
       SearchResponse.Builder responseBuilder = state.searchContext.getResponseBuilder();
 
-      long searchStartTime = System.nanoTime();
+      TopDocs hits =
+          SearchExecutionUtils.recall(
+              state.searchContext,
+              searcher,
+              indexState,
+              shardState,
+              searchRequest,
+              searchExecutor,
+              diagnostics,
+              profileResultBuilder,
+              state.requestHitsToLog,
+              "SearchStreamHandler");
 
-      TopDocs hits;
-      if (state.searchContext.getMultiRetrieverContext() != null) {
-        SearchExecutionUtils.MultiRetrieverResult multiRetrieverResult =
-            SearchExecutionUtils.executeMultiRetriever(
-                state.searchContext,
-                searcher.searcher(),
-                searchExecutor,
-                diagnostics,
-                profileResultBuilder,
-                state.requestHitsToLog);
-        hits = multiRetrieverResult.topDocs();
-
-        DeadlineUtils.checkDeadline(
-            "SearchStreamHandler: post multi-retriever ranking", diagnostics, "SEARCH");
-
-        SearchHandler.populateRetrieverScores(hits, state.searchContext.getSharedDocContext());
-
-        if (!searchRequest.getFacetsList().isEmpty()) {
-          SearcherResult searcherResult =
-              SearchExecutionUtils.runDrillSidewaysSearch(
-                  searcher,
-                  indexState,
-                  shardState,
-                  state.searchContext,
-                  searchRequest,
-                  diagnostics,
-                  profileResultBuilder,
-                  hits);
-          responseBuilder.putAllCollectorResults(searcherResult.getCollectorResults());
-          hits = new TopDocs(searcherResult.getTopDocs().totalHits, hits.scoreDocs);
-        } else if (searchRequest.getCollectorsCount() > 0) {
-          SearcherResult searcherResult =
-              SearchExecutionUtils.executeSearch(searcher.searcher(), state.searchContext);
-          responseBuilder.putAllCollectorResults(searcherResult.getCollectorResults());
-          hits = new TopDocs(searcherResult.getTopDocs().totalHits, hits.scoreDocs);
-        }
-
-        responseBuilder.setHitTimeout(
-            multiRetrieverResult.hadTimeout() || state.searchContext.getCollector().hadTimeout());
-        responseBuilder.setTerminatedEarly(
-            multiRetrieverResult.terminatedEarly()
-                || state.searchContext.getCollector().terminatedEarly());
-
-        if (profileResultBuilder != null
-            && (!searchRequest.getFacetsList().isEmpty()
-                || searchRequest.getCollectorsCount() > 0)) {
-          state
-              .searchContext
-              .getCollector()
-              .maybeAddProfiling(
-                  profileResultBuilder
-                      .getMultiRetrieverProfileResultBuilder()
-                      .getAggregationProfileResultBuilder());
-        }
-      } else {
-        SearcherResult searcherResult;
-        if (!searchRequest.getFacetsList().isEmpty()) {
-          searcherResult =
-              SearchExecutionUtils.runDrillSidewaysSearch(
-                  searcher,
-                  indexState,
-                  shardState,
-                  state.searchContext,
-                  searchRequest,
-                  diagnostics,
-                  profileResultBuilder,
-                  null);
-        } else {
-          searcherResult =
-              SearchExecutionUtils.executeSearch(searcher.searcher(), state.searchContext);
-        }
-        hits = searcherResult.getTopDocs();
-        responseBuilder.putAllCollectorResults(searcherResult.getCollectorResults());
-        responseBuilder.setHitTimeout(state.searchContext.getCollector().hadTimeout());
-        responseBuilder.setTerminatedEarly(state.searchContext.getCollector().terminatedEarly());
-      }
-
-      diagnostics.setFirstPassSearchTimeMs(((System.nanoTime() - searchStartTime) / 1000000.0));
-
-      DeadlineUtils.checkDeadline("SearchStreamHandler: post ranking", diagnostics, "SEARCH");
-
-      if (profileResultBuilder != null && state.searchContext.getMultiRetrieverContext() == null) {
-        state.searchContext.getCollector().maybeAddProfiling(profileResultBuilder);
-      }
-
-      long rescoreStartTime = System.nanoTime();
-      if (!state.searchContext.getRescorers().isEmpty()) {
-        for (RescoreTask rescorer : state.searchContext.getRescorers()) {
-          long startNS = System.nanoTime();
-          hits = rescorer.rescore(hits, state.searchContext);
-          long endNS = System.nanoTime();
-          diagnostics.putRescorersTimeMs(rescorer.getName(), (endNS - startNS) / 1000000.0);
-          DeadlineUtils.checkDeadline(
-              "SearchStreamHandler: post " + rescorer.getName(), diagnostics, "SEARCH");
-        }
-        diagnostics.setRescoreTimeMs(((System.nanoTime() - rescoreStartTime) / 1000000.0));
-      }
+      hits =
+          SearchExecutionUtils.rescore(
+              state.searchContext, hits, diagnostics, "SearchStreamHandler");
 
       // Same window the unary search would keep: enough hits for the requested page plus any
       // extras needed for logging. Using the collection window instead would inflate the

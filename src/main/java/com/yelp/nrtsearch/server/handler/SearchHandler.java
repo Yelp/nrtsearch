@@ -18,7 +18,6 @@ package com.yelp.nrtsearch.server.handler;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat.Printer;
 import com.yelp.nrtsearch.server.doc.LoadedDocValues;
-import com.yelp.nrtsearch.server.doc.SharedDocContext;
 import com.yelp.nrtsearch.server.field.DateTimeFieldDef;
 import com.yelp.nrtsearch.server.field.FieldDef;
 import com.yelp.nrtsearch.server.field.IndexableFieldDef;
@@ -36,14 +35,12 @@ import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.ShardState;
 import com.yelp.nrtsearch.server.innerhit.InnerHitFetchTask;
 import com.yelp.nrtsearch.server.monitoring.SearchResponseCollector;
-import com.yelp.nrtsearch.server.rescore.RescoreTask;
 import com.yelp.nrtsearch.server.script.RuntimeScript;
 import com.yelp.nrtsearch.server.search.FieldFetchContext;
 import com.yelp.nrtsearch.server.search.MyIndexSearcher;
 import com.yelp.nrtsearch.server.search.SearchContext;
+import com.yelp.nrtsearch.server.search.SearchExecutionUtils;
 import com.yelp.nrtsearch.server.search.SearchRequestProcessor;
-import com.yelp.nrtsearch.server.search.SearcherResult;
-import com.yelp.nrtsearch.server.search.multiretriever.blender.score.BlendedScoreDoc;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.server.utils.ObjectToCompositeFieldTransformer;
 import com.yelp.nrtsearch.server.utils.ProtoMessagePrinter;
@@ -71,7 +68,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
-  public static final String RETRIEVER_KEY_PREFIX = "retriever_";
   private static final Printer protoMessagePrinter =
       ProtoMessagePrinter.omittingInsignificantWhitespace();
 
@@ -164,118 +160,20 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
           SearchRequestProcessor.buildContextForRequest(
               searchRequest, indexState, shardState, s, diagnostics, profileResultBuilder, warming);
 
-      long searchStartTime = System.nanoTime();
+      TopDocs hits =
+          SearchExecutionUtils.recall(
+              searchContext,
+              s,
+              indexState,
+              shardState,
+              searchRequest,
+              searchExecutor,
+              diagnostics,
+              profileResultBuilder,
+              searchContext.getHitsToLog(),
+              "SearchHandler");
 
-      TopDocs hits;
-      if (searchContext.getMultiRetrieverContext() != null) {
-        SearchExecutionUtils.MultiRetrieverResult multiRetrieverResult =
-            SearchExecutionUtils.executeMultiRetriever(
-                searchContext, s.searcher(), searchExecutor, diagnostics, profileResultBuilder);
-        hits = multiRetrieverResult.topDocs();
-
-        DeadlineUtils.checkDeadline(
-            "SearchHandler: post multi-retriever recall", diagnostics, "SEARCH");
-
-        populateRetrieverScores(hits, searchContext.getSharedDocContext());
-
-        // Run aggregations (facets + collectors) against the union query after blending.
-        // Note: facet counts reflect the full match set of the union query, not the recalled
-        // top-K per retriever. For KNN retrievers this is equivalent (KnnFloatVectorQuery is
-        // inherently bounded to k). For text retrievers, counts may include documents beyond
-        // the topHits recall window if the underlying query matches more docs than topHits.
-        if (!searchRequest.getFacetsList().isEmpty()) {
-          SearcherResult searcherResult =
-              SearchExecutionUtils.runDrillSidewaysSearch(
-                  s,
-                  indexState,
-                  shardState,
-                  searchContext,
-                  searchRequest,
-                  diagnostics,
-                  profileResultBuilder,
-                  hits);
-          searchContext
-              .getResponseBuilder()
-              .putAllCollectorResults(searcherResult.getCollectorResults());
-          hits = new TopDocs(searcherResult.getTopDocs().totalHits, hits.scoreDocs);
-        } else if (searchRequest.getCollectorsCount() > 0) {
-          SearcherResult searcherResult =
-              SearchExecutionUtils.executeSearch(s.searcher(), searchContext);
-          searchContext
-              .getResponseBuilder()
-              .putAllCollectorResults(searcherResult.getCollectorResults());
-          hits = new TopDocs(searcherResult.getTopDocs().totalHits, hits.scoreDocs);
-        }
-
-        searchContext
-            .getResponseBuilder()
-            .setHitTimeout(
-                multiRetrieverResult.hadTimeout() || searchContext.getCollector().hadTimeout());
-        searchContext
-            .getResponseBuilder()
-            .setTerminatedEarly(
-                multiRetrieverResult.terminatedEarly()
-                    || searchContext.getCollector().terminatedEarly());
-
-        if (profileResultBuilder != null
-            && (!searchRequest.getFacetsList().isEmpty()
-                || searchRequest.getCollectorsCount() > 0)) {
-          searchContext
-              .getCollector()
-              .maybeAddProfiling(
-                  profileResultBuilder
-                      .getMultiRetrieverProfileResultBuilder()
-                      .getAggregationProfileResultBuilder());
-        }
-      } else {
-        SearcherResult searcherResult;
-        if (!searchRequest.getFacetsList().isEmpty()) {
-          searcherResult =
-              SearchExecutionUtils.runDrillSidewaysSearch(
-                  s,
-                  indexState,
-                  shardState,
-                  searchContext,
-                  searchRequest,
-                  diagnostics,
-                  profileResultBuilder,
-                  null);
-        } else {
-          searcherResult = SearchExecutionUtils.executeSearch(s.searcher(), searchContext);
-        }
-        hits = searcherResult.getTopDocs();
-
-        searchContext
-            .getResponseBuilder()
-            .putAllCollectorResults(searcherResult.getCollectorResults());
-
-        searchContext.getResponseBuilder().setHitTimeout(searchContext.getCollector().hadTimeout());
-        searchContext
-            .getResponseBuilder()
-            .setTerminatedEarly(searchContext.getCollector().terminatedEarly());
-      }
-
-      diagnostics.setFirstPassSearchTimeMs(((System.nanoTime() - searchStartTime) / 1000000.0));
-
-      DeadlineUtils.checkDeadline("SearchHandler: post recall", diagnostics, "SEARCH");
-
-      if (profileResultBuilder != null && searchContext.getMultiRetrieverContext() == null) {
-        searchContext.getCollector().maybeAddProfiling(profileResultBuilder);
-      }
-
-      long rescoreStartTime = System.nanoTime();
-
-      if (!searchContext.getRescorers().isEmpty()) {
-        for (RescoreTask rescorer : searchContext.getRescorers()) {
-          long startNS = System.nanoTime();
-          hits = rescorer.rescore(hits, searchContext);
-          long endNS = System.nanoTime();
-          diagnostics.putRescorersTimeMs(rescorer.getName(), (endNS - startNS) / 1000000.0);
-          DeadlineUtils.checkDeadline(
-              "SearchHandler: post " + rescorer.getName(), diagnostics, "SEARCH");
-        }
-        diagnostics.setRescoreTimeMs(((System.nanoTime() - rescoreStartTime) / 1000000.0));
-      }
+      hits = SearchExecutionUtils.rescore(searchContext, hits, diagnostics, "SearchHandler");
 
       long t0 = System.nanoTime();
 
@@ -382,23 +280,6 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
           searchContext.getIndexState().getVerboseMetrics());
     }
     return searchResponse;
-  }
-
-  /**
-   * Write per-retriever scores from blended hits into the shared doc context. For retriever {@code
-   * "text"}, the key {@code "retriever_text"} is set on each document's context map, accessible in
-   * JS scripts as {@code _shared_retriever_text} and in ScoreScript subclasses via {@code
-   * getSharedDocContext().get("retriever_text")}.
-   */
-  public static void populateRetrieverScores(TopDocs hits, SharedDocContext sharedDocContext) {
-    for (ScoreDoc scoreDoc : hits.scoreDocs) {
-      if (scoreDoc instanceof BlendedScoreDoc blended) {
-        Map<String, Object> ctx = sharedDocContext.getContext(scoreDoc.doc);
-        for (Map.Entry<String, ScoreDoc> entry : blended.getScoreDocs().entrySet()) {
-          ctx.put(RETRIEVER_KEY_PREFIX + entry.getKey(), (double) entry.getValue().score);
-        }
-      }
-    }
   }
 
   /**

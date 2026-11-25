@@ -15,7 +15,6 @@
  */
 package com.yelp.nrtsearch.server.search;
 
-import static com.yelp.nrtsearch.server.search.KnnUtils.buildAndResolveKnnQuery;
 import static com.yelp.nrtsearch.server.search.KnnUtils.buildKnnQuery;
 import static com.yelp.nrtsearch.server.search.KnnUtils.resolveKnnQueryAndBoost;
 
@@ -59,10 +58,6 @@ import com.yelp.nrtsearch.server.search.collectors.MyTopSuggestDocsCollector;
 import com.yelp.nrtsearch.server.search.collectors.RelevanceCollector;
 import com.yelp.nrtsearch.server.search.collectors.SortFieldCollector;
 import com.yelp.nrtsearch.server.search.multiretriever.MultiRetrieverContext;
-import com.yelp.nrtsearch.server.search.multiretriever.RetrieverContext;
-import com.yelp.nrtsearch.server.search.multiretriever.RetrieverQuery;
-import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderCreator;
-import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderOperation;
 import com.yelp.nrtsearch.server.utils.ScriptParamsUtils;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -72,9 +67,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -174,6 +166,62 @@ public class SearchRequestProcessor {
       throws IOException {
 
     SearchContext.Builder contextBuilder = SearchContext.newBuilder();
+    ContextBuildInputs inputs =
+        setUpContextBuildInputs(
+            contextBuilder,
+            searchRequest,
+            indexState,
+            shardState,
+            searcherAndTaxonomy,
+            diagnostics,
+            profileResult,
+            logAllFetchedHits,
+            warming);
+    // The two kinds of request are built by separate paths. Each decides when to run the steps it
+    // shares with the other, such as buildCollector and buildFetchTasksAndRescorers.
+    if (searchRequest.hasMultiRetriever()) {
+      return buildMultiRetrieverRequestContext(contextBuilder, inputs);
+    }
+    return buildPlainRequestContext(contextBuilder, inputs);
+  }
+
+  /**
+   * Inputs for building a {@link SearchContext} in {@link SearchRequestProcessor}: the request, the
+   * index and searcher it runs against, the output containers, and the field lookups that every
+   * build path uses. Nothing in it depends on the query of the request. It only exists while the
+   * context is being built and is not used by the search handlers.
+   *
+   * @param logAllFetchedHits see {@link SearchRequestProcessor#buildContextForRequest}
+   * @param queryFields fields usable by the query, including the request virtual and runtime fields
+   * @param rootQueryNestedPath nested path that the root query is applied to
+   */
+  private record ContextBuildInputs(
+      SearchRequest searchRequest,
+      IndexState indexState,
+      ShardState shardState,
+      SearcherTaxonomyManager.SearcherAndTaxonomy searcherAndTaxonomy,
+      SearchResponse.Diagnostics.Builder diagnostics,
+      ProfileResult.Builder profileResult,
+      boolean logAllFetchedHits,
+      Map<String, FieldDef> queryFields,
+      DocLookup docLookup,
+      String rootQueryNestedPath,
+      SharedDocContext sharedDocContext) {}
+
+  /**
+   * Set the parts of the context that only depend on the request and the searcher, not on the
+   * query, and collect what the rest of the build needs into a {@link ContextBuildInputs}.
+   */
+  private static ContextBuildInputs setUpContextBuildInputs(
+      SearchContext.Builder contextBuilder,
+      SearchRequest searchRequest,
+      IndexState indexState,
+      ShardState shardState,
+      SearcherTaxonomyManager.SearcherAndTaxonomy searcherAndTaxonomy,
+      SearchResponse.Diagnostics.Builder diagnostics,
+      ProfileResult.Builder profileResult,
+      boolean logAllFetchedHits,
+      boolean warming) {
     SearchResponse.Builder responseBuilder = SearchResponse.newBuilder();
     SharedDocContext sharedDocContext = new DefaultSharedDocContext();
 
@@ -272,98 +320,166 @@ public class SearchRequestProcessor {
         IndexState.resolveQueryNestedPath(searchRequest.getQueryNestedPath(), docLookup);
     contextBuilder.setQueryNestedPath(rootQueryNestedPath);
 
-    Query query = null;
-    MultiRetrieverContext multiRetrieverContext = null;
-    if (searchRequest.hasMultiRetriever()) {
-      validateMultiRetrieverRequest(searchRequest);
-      multiRetrieverContext =
-          buildMultiRetrieverContext(
-              searchRequest,
-              indexState,
-              shardState,
-              searcherAndTaxonomy,
-              queryFields,
-              docLookup,
-              sharedDocContext,
-              diagnostics,
-              profileResult,
-              indexState.getGlobalState().getRetrieverExecutor());
-      contextBuilder.setMultiRetrieverContext(multiRetrieverContext);
+    return new ContextBuildInputs(
+        searchRequest,
+        indexState,
+        shardState,
+        searcherAndTaxonomy,
+        diagnostics,
+        profileResult,
+        logAllFetchedHits,
+        queryFields,
+        docLookup,
+        rootQueryNestedPath,
+        sharedDocContext);
+  }
 
-    } else {
-      query =
-          extractQuery(
-              indexState,
-              searchRequest.getQueryText(),
-              searchRequest.getQuery(),
-              rootQueryNestedPath,
-              docLookup,
-              sharedDocContext);
+  /**
+   * Build the context of a request without retrievers. The query is parsed, rewritten and combined
+   * with the legacy knn queries before the context is built.
+   */
+  private static SearchContext buildPlainRequestContext(
+      SearchContext.Builder contextBuilder, ContextBuildInputs inputs) throws IOException {
+    Query query = buildPlainQuery(inputs);
+    contextBuilder.setCollector(buildCollector(inputs, false));
+    Supplier<Query> finalQuery = () -> query;
+    contextBuilder.setFinalQuery(finalQuery);
+    buildFetchTasksAndRescorers(contextBuilder, inputs, finalQuery);
+    return buildContext(contextBuilder);
+  }
 
-      if (profileResult != null) {
-        profileResult.setParsedQuery(query.toString());
-      }
+  /**
+   * Build the context of a multi-retriever request. The retrievers are planned and rewritten, and
+   * the final query is the union of their rewritten queries. The collector only aggregates: ranking
+   * is done by the blender.
+   */
+  private static SearchContext buildMultiRetrieverRequestContext(
+      SearchContext.Builder contextBuilder, ContextBuildInputs inputs) throws IOException {
+    MultiRetrieverSearch.validate(inputs.searchRequest());
+    MultiRetrieverContext multiRetrieverContext =
+        MultiRetrieverSearch.buildMultiRetrieverContext(
+            inputs.searchRequest(),
+            inputs.indexState(),
+            inputs.shardState(),
+            inputs.searcherAndTaxonomy(),
+            inputs.queryFields(),
+            inputs.docLookup(),
+            inputs.sharedDocContext(),
+            inputs.diagnostics(),
+            inputs.profileResult());
+    contextBuilder.setMultiRetrieverContext(multiRetrieverContext);
+    contextBuilder.setCollector(buildCollector(inputs, true));
+    // The final query is the union of the retrievers' rewritten queries. It is built on first
+    // read, which is after blending. Nothing here reads it. memoize does not cache a failed read,
+    // so the union is only fixed once every retriever has its final state.
+    Supplier<Query> finalQuery = Suppliers.memoize(multiRetrieverContext::unionRewrittenQueries);
+    contextBuilder.setFinalQuery(finalQuery);
+    buildFetchTasksAndRescorers(contextBuilder, inputs, finalQuery);
+    return buildContext(contextBuilder);
+  }
 
-      query = searcherAndTaxonomy.searcher().rewrite(query);
-      if (profileResult != null) {
-        profileResult.setRewrittenQuery(query.toString());
-      }
+  /**
+   * Parse and rewrite the query of a request without retrievers, and combine it with the legacy knn
+   * queries.
+   */
+  private static Query buildPlainQuery(ContextBuildInputs inputs) throws IOException {
+    SearchRequest searchRequest = inputs.searchRequest();
+    IndexState indexState = inputs.indexState();
+    SearcherTaxonomyManager.SearcherAndTaxonomy searcherAndTaxonomy = inputs.searcherAndTaxonomy();
+    SearchResponse.Diagnostics.Builder diagnostics = inputs.diagnostics();
+    ProfileResult.Builder profileResult = inputs.profileResult();
+    DocLookup docLookup = inputs.docLookup();
+    SharedDocContext sharedDocContext = inputs.sharedDocContext();
+    String rootQueryNestedPath = inputs.rootQueryNestedPath();
+    Query query =
+        extractQuery(
+            indexState,
+            searchRequest.getQueryText(),
+            searchRequest.getQuery(),
+            rootQueryNestedPath,
+            docLookup,
+            sharedDocContext);
 
-      // build and execute vector queries and combine results with main query
-      if (!searchRequest.getKnnList().isEmpty()) {
-        List<Query> knnQueries = new ArrayList<>();
-        List<Float> knnBoosts = new ArrayList<>();
-        for (KnnQuery knnQuery : searchRequest.getKnnList()) {
-          knnQueries.add(buildKnnQuery(knnQuery, indexState));
-          knnBoosts.add(knnQuery.getBoost() > 0 ? knnQuery.getBoost() : 1.0f);
-        }
-
-        BooleanQuery.Builder queryBuilder = new BooleanQuery.Builder();
-        // Add main query if specified, otherwise this is a pure vector search
-        if (!searchRequest.getQueryText().isEmpty() || searchRequest.hasQuery()) {
-          queryBuilder.add(query, BooleanClause.Occur.SHOULD);
-        }
-
-        // Add vector query results
-        for (int i = 0; i < knnQueries.size(); ++i) {
-          SearchResponse.Diagnostics.VectorDiagnostics.Builder vectorDiagnostics =
-              SearchResponse.Diagnostics.VectorDiagnostics.newBuilder();
-          Query resolvedKnnQuery =
-              resolveKnnQueryAndBoost(
-                  knnQueries.get(i),
-                  knnBoosts.get(i),
-                  searcherAndTaxonomy.searcher(),
-                  vectorDiagnostics);
-          diagnostics.addVectorDiagnostics(vectorDiagnostics);
-          queryBuilder.add(resolvedKnnQuery, BooleanClause.Occur.SHOULD);
-        }
-        query = queryBuilder.build();
-      }
+    if (profileResult != null) {
+      profileResult.setParsedQuery(query.toString());
     }
 
+    query = searcherAndTaxonomy.searcher().rewrite(query);
+    if (profileResult != null) {
+      profileResult.setRewrittenQuery(query.toString());
+    }
+
+    // build and execute vector queries and combine results with main query
+    if (!searchRequest.getKnnList().isEmpty()) {
+      List<Query> knnQueries = new ArrayList<>();
+      List<Float> knnBoosts = new ArrayList<>();
+      for (KnnQuery knnQuery : searchRequest.getKnnList()) {
+        knnQueries.add(buildKnnQuery(knnQuery, indexState));
+        knnBoosts.add(knnQuery.getBoost() > 0 ? knnQuery.getBoost() : 1.0f);
+      }
+
+      BooleanQuery.Builder queryBuilder = new BooleanQuery.Builder();
+      // Add main query if specified, otherwise this is a pure vector search
+      if (!searchRequest.getQueryText().isEmpty() || searchRequest.hasQuery()) {
+        queryBuilder.add(query, BooleanClause.Occur.SHOULD);
+      }
+
+      // Add vector query results
+      for (int i = 0; i < knnQueries.size(); ++i) {
+        SearchResponse.Diagnostics.VectorDiagnostics.Builder vectorDiagnostics =
+            SearchResponse.Diagnostics.VectorDiagnostics.newBuilder();
+        Query resolvedKnnQuery =
+            resolveKnnQueryAndBoost(
+                knnQueries.get(i),
+                knnBoosts.get(i),
+                searcherAndTaxonomy.searcher(),
+                vectorDiagnostics);
+        diagnostics.addVectorDiagnostics(vectorDiagnostics);
+        queryBuilder.add(resolvedKnnQuery, BooleanClause.Occur.SHOULD);
+      }
+      query = queryBuilder.build();
+    }
+    return query;
+  }
+
+  /**
+   * Build the collector of the context.
+   *
+   * @param aggregationOnly if true the collector only aggregates and collects no hits, as when the
+   *     hits are ranked by the blender
+   */
+  private static DocCollector buildCollector(ContextBuildInputs inputs, boolean aggregationOnly) {
     CollectorCreatorContext.Builder collectorContextBuilder =
-        CollectorCreatorContext.newBuilder(indexState)
-            .withShardState(shardState)
-            .withQueryFields(queryFields)
-            .withSearcherAndTaxonomy(searcherAndTaxonomy)
-            .withRequest(searchRequest);
-    if (searchRequest.hasMultiRetriever()) {
-      // Override to 0 — ranking is done by the blender; this pass is aggregation-only.
+        CollectorCreatorContext.newBuilder(inputs.indexState())
+            .withShardState(inputs.shardState())
+            .withQueryFields(inputs.queryFields())
+            .withSearcherAndTaxonomy(inputs.searcherAndTaxonomy())
+            .withRequest(inputs.searchRequest());
+    if (aggregationOnly) {
       collectorContextBuilder.withNumHitsToCollect(0);
     }
-    contextBuilder.setCollector(buildDocCollector(collectorContextBuilder.build()));
+    return buildDocCollector(collectorContextBuilder.build());
+  }
 
-    // The query is already fully rewritten for a request without retrievers. For a multi retriever
-    // request the final query is the union of the retrievers' rewritten queries. It is built on
-    // first read, which is after blending. Nothing here reads it, consumers that need the query
-    // take the supplier. The supplier throws while a retriever has no rewritten query, and memoize
-    // does not cache that, so the union is only fixed once every retriever has its final state.
-    Query fixedQuery = query;
-    Supplier<Query> finalQuery =
-        multiRetrieverContext != null
-            ? Suppliers.memoize(multiRetrieverContext::unionRewrittenQueries)
-            : () -> fixedQuery;
-    contextBuilder.setFinalQuery(finalQuery);
+  /** Build the context, and give its collector access to it. */
+  private static SearchContext buildContext(SearchContext.Builder contextBuilder) {
+    SearchContext searchContext = contextBuilder.build(true);
+    // Give underlying collectors access to the search context
+    searchContext.getCollector().setSearchContext(searchContext);
+    return searchContext;
+  }
+
+  /**
+   * Set the fetch tasks, the rescorers and the extra context. None of them reads the final query
+   * while the context is built: the highlight task only holds the supplier, and reads it when a
+   * highlighter needs it, which is after blending for multi-retriever requests.
+   */
+  private static void buildFetchTasksAndRescorers(
+      SearchContext.Builder contextBuilder, ContextBuildInputs inputs, Supplier<Query> finalQuery)
+      throws IOException {
+    SearchRequest searchRequest = inputs.searchRequest();
+    IndexState indexState = inputs.indexState();
+
     Highlight highlight = searchRequest.getHighlight();
     HighlightFetchTask highlightFetchTask = null;
     if (!highlight.getFieldsList().isEmpty()) {
@@ -375,7 +491,7 @@ public class SearchRequestProcessor {
     HitsLoggerFetchTask hitsLoggerFetchTask = null;
     if (searchRequest.hasLoggingHits()) {
       LoggingHits loggingHits = searchRequest.getLoggingHits();
-      if (logAllFetchedHits && loggingHits.getHitsToLog() > 0) {
+      if (inputs.logAllFetchedHits() && loggingHits.getHitsToLog() > 0) {
         loggingHits = loggingHits.toBuilder().setHitsToLog(Integer.MAX_VALUE).build();
       }
       hitsLoggerFetchTask = new HitsLoggerFetchTask(loggingHits);
@@ -389,16 +505,25 @@ public class SearchRequestProcessor {
             new InnerHitFetchTask(
                 buildInnerHitContext(
                     indexState,
-                    shardState,
-                    queryFields,
-                    searcherAndTaxonomy,
-                    rootQueryNestedPath,
+                    inputs.shardState(),
+                    inputs.queryFields(),
+                    inputs.searcherAndTaxonomy(),
+                    inputs.rootQueryNestedPath(),
                     entry.getKey(),
                     entry.getValue(),
                     searchRequest.getExplain(),
-                    docLookup)));
+                    inputs.docLookup())));
       }
     }
+
+    // Top-level rescorers are applied post-blending for multi-retriever requests
+    // Each retriever has an optional L1 rescorer before blending
+    contextBuilder.setRescorers(
+        getRescorers(
+            indexState,
+            inputs.searcherAndTaxonomy().searcher(),
+            searchRequest.getRescorersList(),
+            inputs.sharedDocContext()));
 
     contextBuilder.setFetchTasks(
         new FetchTasks(
@@ -406,22 +531,7 @@ public class SearchRequestProcessor {
             highlightFetchTask,
             innerHitFetchTasks,
             hitsLoggerFetchTask));
-
-    // Top-level rescorers are applied post-blending for multi-retriever requests
-    // Each retriever has an optional L1 rescorer before blending
-    contextBuilder.setRescorers(
-        getRescorers(
-            indexState,
-            searcherAndTaxonomy.searcher(),
-            searchRequest.getRescorersList(),
-            sharedDocContext));
-
     contextBuilder.setExtraContext(new ConcurrentHashMap<>());
-
-    SearchContext searchContext = contextBuilder.build(true);
-    // Give underlying collectors access to the search context
-    searchContext.getCollector().setSearchContext(searchContext);
-    return searchContext;
   }
 
   /**
@@ -576,7 +686,7 @@ public class SearchRequestProcessor {
    * @param queryNestedPath queryNestedPath to query nested fields directly
    * @return lucene query
    */
-  private static Query extractQuery(
+  static Query extractQuery(
       IndexState state,
       String queryText,
       com.yelp.nrtsearch.server.grpc.Query query,
@@ -636,7 +746,7 @@ public class SearchRequestProcessor {
    *
    * @return collector
    */
-  private static DocCollector buildDocCollector(CollectorCreatorContext collectorCreatorContext) {
+  static DocCollector buildDocCollector(CollectorCreatorContext collectorCreatorContext) {
     List<AdditionalCollectorManager<? extends Collector, ? extends CollectorResult>>
         additionalCollectors =
             collectorCreatorContext.getCollectors().entrySet().stream()
@@ -665,7 +775,7 @@ public class SearchRequestProcessor {
   }
 
   /** Builds a single RescoreTask from a Rescorer proto. */
-  private static RescoreTask buildRescoreTask(
+  static RescoreTask buildRescoreTask(
       IndexState indexState,
       IndexSearcher searcher,
       Rescorer rescorer,
@@ -775,178 +885,6 @@ public class SearchRequestProcessor {
         .build(true);
   }
 
-  private static void validateMultiRetrieverRequest(SearchRequest searchRequest) {
-    if (searchRequest.getMultiRetriever().getRetrieversList().isEmpty()) {
-      throw new IllegalArgumentException("MultiRetriever request must have at least one retriever");
-    }
-    if (searchRequest.hasQuery()) {
-      throw new IllegalArgumentException(
-          "Query should not be set along with a MultiRetriever request");
-    }
-    if (!searchRequest.getQueryText().isEmpty()) {
-      throw new IllegalArgumentException(
-          "QueryText should not be set along with a MultiRetriever request");
-    }
-    if (searchRequest.getKnnCount() != 0) {
-      throw new IllegalArgumentException(
-          "Knn Query should not be set along with a MultiRetriever request");
-    }
-    if (searchRequest.hasQuerySort()) {
-      throw new IllegalArgumentException("QuerySort is not supported with MultiRetriever requests");
-    }
-    Blender blender = searchRequest.getMultiRetriever().getBlender();
-    if (blender.hasMinScore()) {
-      if (blender.getMinScore() < 0) {
-        throw new IllegalArgumentException("Blender min_score must be a non-negative number");
-      }
-      // Scoreless raw merge assigns score 0 to every hit, so a threshold is meaningless there.
-      if (blender.getBlenderTypeCase() == Blender.BlenderTypeCase.SCORELESSRAWMERGE) {
-        throw new IllegalArgumentException(
-            "Blender min_score is not supported with scorelessRawMerge blender");
-      }
-    }
-  }
-
-  private static MultiRetrieverContext buildMultiRetrieverContext(
-      SearchRequest searchRequest,
-      IndexState indexState,
-      ShardState shardState,
-      SearcherAndTaxonomy searcherAndTaxonomy,
-      Map<String, FieldDef> queryFields,
-      DocLookup docLookup,
-      SharedDocContext sharedDocContext,
-      SearchResponse.Diagnostics.Builder diagnostics,
-      ProfileResult.Builder profileResult,
-      ExecutorService retrieverExecutor)
-      throws IOException {
-    boolean doProfile = profileResult != null;
-    MultiRetrieverContext.Builder multiRetrieverContextBuilder = MultiRetrieverContext.newBuilder();
-    ProfileResult.MultiRetrieverProfileResult.Builder multiRetrieverProfileResult =
-        doProfile ? ProfileResult.MultiRetrieverProfileResult.newBuilder() : null;
-    SearchResponse.Diagnostics.MultiRetrieverDiagnostics.Builder multiRetrieverDiagnostics =
-        SearchResponse.Diagnostics.MultiRetrieverDiagnostics.newBuilder();
-
-    // Submit all KNN rewrites upfront so they run in parallel while text retrievers are processed
-    IndexSearcher searcher = searcherAndTaxonomy.searcher();
-    Map<String, Future<KnnUtils.KnnResolveResult>> knnFutures = new HashMap<>();
-    for (Retriever retriever : searchRequest.getMultiRetriever().getRetrieversList()) {
-      if (retriever.getRetrieverTypeCase() == Retriever.RetrieverTypeCase.KNNRETRIEVER) {
-        KnnQuery knnQuery = retriever.getKnnRetriever().getKnnQuery();
-        knnFutures.put(
-            retriever.getName(),
-            retrieverExecutor.submit(
-                () -> buildAndResolveKnnQuery(knnQuery, indexState, searcher)));
-      }
-    }
-
-    for (Retriever retriever : searchRequest.getMultiRetriever().getRetrieversList()) {
-      RetrieverQuery retrieverQuery;
-      int topHits;
-      ProfileResult.Builder retrieverProfileResult = doProfile ? ProfileResult.newBuilder() : null;
-      RetrieverContext.Builder retrieverContextBuilder =
-          RetrieverContext.newBuilder(retriever.getName()).boost(retriever.getBoost());
-
-      switch (retriever.getRetrieverTypeCase()) {
-        case TEXTRETRIEVER -> {
-          retrieverContextBuilder.retrieverType(RetrieverContext.RetrieverType.TEXT);
-          TextRetriever textRetriever = retriever.getTextRetriever();
-          String nestedQueryPath =
-              textRetriever.getQueryNestedPath().isEmpty()
-                  ? IndexState.resolveQueryNestedPath("", docLookup)
-                  : IndexState.resolveQueryNestedPath(
-                      textRetriever.getQueryNestedPath(), docLookup);
-          retrieverQuery =
-              new RetrieverQuery(
-                  extractQuery(
-                      indexState,
-                      "",
-                      textRetriever.getQuery(),
-                      nestedQueryPath,
-                      docLookup,
-                      sharedDocContext));
-          Query rewritten = retrieverQuery.rewrite(searcher);
-          if (doProfile) {
-            retrieverProfileResult.setParsedQuery(retrieverQuery.getParsedQuery().toString());
-            retrieverProfileResult.setRewrittenQuery(rewritten.toString());
-          }
-          if (textRetriever.getTopHits() <= 0) {
-            throw new IllegalArgumentException("TextRetriever topHits must be > 0");
-          }
-          topHits = textRetriever.getTopHits();
-        }
-        case KNNRETRIEVER -> {
-          retrieverContextBuilder.retrieverType(RetrieverContext.RetrieverType.KNN);
-          KnnUtils.KnnResolveResult result;
-          try {
-            result = knnFutures.get(retriever.getName()).get();
-          } catch (ExecutionException | InterruptedException e) {
-            throw new IOException(
-                "KNN retriever '" + retriever.getName() + "' failed to execute: " + e.getMessage(),
-                e);
-          }
-          retrieverQuery = result.retrieverQuery();
-          multiRetrieverDiagnostics.putRetrieverDiagnostics(
-              retriever.getName(),
-              SearchResponse.Diagnostics.RetrieverDiagnostics.newBuilder()
-                  .setVectorDiagnostics(result.vectorDiagnostics())
-                  .build());
-          topHits = retriever.getKnnRetriever().getKnnQuery().getK();
-        }
-        default ->
-            throw new IllegalArgumentException(
-                "Unsupported Retriever Type: " + retriever.getRetrieverTypeCase());
-      }
-
-      retrieverContextBuilder.retrieverQuery(retrieverQuery).topHits(topHits);
-      int numHitsToCollect = computeRetrieverNumHitsToCollect(topHits, retriever);
-      if (retriever.hasRescorer()) {
-        retrieverContextBuilder.rescoreTask(
-            buildRescoreTask(
-                indexState,
-                searcher,
-                retriever.getRescorer(),
-                retriever.getName() + "_rescorer",
-                sharedDocContext));
-      }
-
-      CollectorCreatorContext.Builder collectorContextBuilder =
-          CollectorCreatorContext.newBuilder(indexState)
-              .withDisallowPartialResults(searchRequest.getDisallowPartialResults())
-              .withQueryFields(queryFields)
-              .withSearcherAndTaxonomy(searcherAndTaxonomy)
-              .withShardState(shardState)
-              .withNumHitsToCollect(numHitsToCollect)
-              .withTerminateAfterMaxRecallCount(searchRequest.getTerminateAfterMaxRecallCount())
-              .withTimeoutSec(searchRequest.getTimeoutSec())
-              .withTimeoutCheckEvery(searchRequest.getTimeoutCheckEvery())
-              .withTerminateAfter(searchRequest.getTerminateAfter())
-              .withProfile(searchRequest.getProfile());
-      if (retriever.hasSortedFields()
-          && !retriever.getSortedFields().getSortedFieldsList().isEmpty()) {
-        collectorContextBuilder.withQuerySort(
-            QuerySortField.newBuilder().setFields(retriever.getSortedFields()).build());
-      }
-      CollectorCreatorContext collectorCreatorContext = collectorContextBuilder.build();
-
-      retrieverContextBuilder.docCollector(buildDocCollector(collectorCreatorContext));
-      multiRetrieverContextBuilder.addRetrieverContext(retrieverContextBuilder.build());
-      if (doProfile) {
-        multiRetrieverProfileResult.putRetrieverProfileResults(
-            retriever.getName(), retrieverProfileResult.build());
-      }
-    }
-    Blender blenderProto = searchRequest.getMultiRetriever().getBlender();
-    BlenderOperation blenderOperation =
-        BlenderCreator.getInstance().getBlenderOperation(blenderProto);
-    multiRetrieverContextBuilder.blenderOperation(blenderOperation).blender(blenderProto);
-    MultiRetrieverContext multiRetrieverContext = multiRetrieverContextBuilder.build();
-    diagnostics.setMultiRetrieverDiagnostics(multiRetrieverDiagnostics);
-    if (doProfile) {
-      profileResult.setMultiRetrieverProfileResult(multiRetrieverProfileResult.build());
-    }
-    return multiRetrieverContext;
-  }
-
   private static Map<String, Query> parseChildFilters(
       SearchRequest searchRequest, IndexState indexState) {
     if (searchRequest.getChildFiltersList().isEmpty()) {
@@ -978,15 +916,5 @@ public class SearchRequestProcessor {
       userChildFilters.put(path, filterQuery);
     }
     return userChildFilters;
-  }
-
-  static int computeRetrieverNumHitsToCollect(int topHits, Retriever retriever) {
-    if (retriever.hasRescorer()) {
-      int windowSize = retriever.getRescorer().getWindowSize();
-      if (windowSize > topHits) {
-        return windowSize;
-      }
-    }
-    return topHits;
   }
 }
