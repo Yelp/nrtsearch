@@ -27,6 +27,7 @@ import com.yelp.nrtsearch.server.search.multiretriever.MultiRetrieverContext;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager.SearcherAndTaxonomy;
 import org.apache.lucene.search.Query;
@@ -44,7 +45,7 @@ public class SearchContext implements FieldFetchContext {
   private final int topHits;
   private final Map<String, FieldDef> queryFields;
   private final Map<String, FieldDef> retrieveFields;
-  private final FinalQuery finalQuery;
+  private final Supplier<Query> finalQuery;
   private final DocCollector collector;
   private final FetchTasks fetchTasks;
   private final List<RescoreTask> rescorers;
@@ -269,7 +270,7 @@ public class SearchContext implements FieldFetchContext {
     private int topHits = -1;
     private Map<String, FieldDef> queryFields;
     private Map<String, FieldDef> retrieveFields;
-    private FinalQuery finalQuery;
+    private Supplier<Query> finalQuery;
     private DocCollector collector;
     private FetchTasks fetchTasks;
     private List<RescoreTask> rescorers;
@@ -345,8 +346,12 @@ public class SearchContext implements FieldFetchContext {
       return this;
     }
 
-    /** Set holder of the final lucene query to perform. */
-    public Builder setFinalQuery(FinalQuery finalQuery) {
+    /**
+     * Set supplier of the final rewritten lucene query to perform. The supplier is called on every
+     * read, so it must return the same query each time. It may throw {@link IllegalStateException}
+     * if the query is not available yet.
+     */
+    public Builder setFinalQuery(Supplier<Query> finalQuery) {
       this.finalQuery = finalQuery;
       return this;
     }

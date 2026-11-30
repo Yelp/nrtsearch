@@ -20,6 +20,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 
+import com.google.common.base.Suppliers;
 import com.yelp.nrtsearch.server.ServerTestCase;
 import com.yelp.nrtsearch.server.doc.DefaultSharedDocContext;
 import com.yelp.nrtsearch.server.grpc.FieldDefRequest;
@@ -90,6 +91,7 @@ public class SearchContextTest extends ServerTestCase {
 
   private SearchContext.Builder getCompleteBuilder() throws IOException {
     IndexState indexState = getGlobalState().getIndexOrThrow(DEFAULT_TEST_INDEX);
+    Query query = new MatchAllDocsQuery();
     return SearchContext.newBuilder()
         .setIndexState(indexState)
         .setShardState(indexState.getShard(0))
@@ -100,7 +102,7 @@ public class SearchContextTest extends ServerTestCase {
         .setTopHits(10)
         .setQueryFields(Collections.emptyMap())
         .setRetrieveFields(Collections.emptyMap())
-        .setFinalQuery(FinalQuery.of(new MatchAllDocsQuery()))
+        .setFinalQuery(() -> query)
         .setCollector(new DummyCollector(indexState))
         .setFetchTasks(new FetchTasks(Collections.emptyList()))
         .setRescorers(Collections.emptyList())
@@ -176,7 +178,7 @@ public class SearchContextTest extends ServerTestCase {
   @Test
   public void testGetQuery() throws Exception {
     Query query = new MatchAllDocsQuery();
-    SearchContext context = getCompleteBuilder().setFinalQuery(FinalQuery.of(query)).build(true);
+    SearchContext context = getCompleteBuilder().setFinalQuery(() -> query).build(true);
     assertSame(query, context.getQuery());
     assertSame(query, context.getRewrittenQuery());
   }
@@ -196,10 +198,11 @@ public class SearchContextTest extends ServerTestCase {
             .build();
     SearchContext context =
         getCompleteBuilder()
-            .setFinalQuery(FinalQuery.unionOf(multiRetrieverContext))
+            .setFinalQuery(Suppliers.memoize(multiRetrieverContext::unionRewrittenQueries))
             .setMultiRetrieverContext(multiRetrieverContext)
             .build(true);
 
+    // Not available until the retrievers are rewritten, and the failure is not cached
     assertThrows(IllegalStateException.class, context::getQuery);
     retrieverQuery.rewrite(new IndexSearcher(new MultiReader()));
     Query query = context.getQuery();

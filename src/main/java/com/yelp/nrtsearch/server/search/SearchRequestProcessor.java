@@ -19,6 +19,7 @@ import static com.yelp.nrtsearch.server.search.KnnUtils.buildAndResolveKnnQuery;
 import static com.yelp.nrtsearch.server.search.KnnUtils.buildKnnQuery;
 import static com.yelp.nrtsearch.server.search.KnnUtils.resolveKnnQueryAndBoost;
 
+import com.google.common.base.Suppliers;
 import com.yelp.nrtsearch.server.doc.DefaultSharedDocContext;
 import com.yelp.nrtsearch.server.doc.DocLookup;
 import com.yelp.nrtsearch.server.doc.SharedDocContext;
@@ -75,8 +76,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
-import org.apache.lucene.facet.DrillDownQuery;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager.SearcherAndTaxonomy;
 import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
@@ -352,24 +353,23 @@ public class SearchRequestProcessor {
     }
     contextBuilder.setCollector(buildDocCollector(collectorContextBuilder.build()));
 
-    FinalQuery finalQuery =
+    // The query is already fully rewritten for a request without retrievers. For a multi retriever
+    // request the final query is the union of the retrievers' rewritten queries. It is built on
+    // first read, which is after blending. Nothing here reads it, consumers that need the query
+    // take the supplier. The supplier throws while a retriever has no rewritten query, and memoize
+    // does not cache that, so the union is only fixed once every retriever has its final state.
+    Query fixedQuery = query;
+    Supplier<Query> finalQuery =
         multiRetrieverContext != null
-            ? FinalQuery.unionOf(multiRetrieverContext)
-            : FinalQuery.of(query);
+            ? Suppliers.memoize(multiRetrieverContext::unionRewrittenQueries)
+            : () -> fixedQuery;
     contextBuilder.setFinalQuery(finalQuery);
-    // All retrievers are already rewritten, so this only combines their queries.
-    query = finalQuery.get();
-    // Facets are applied on the union query for multi-retriever requests. The drill down query
-    // is only built by the drill sideways search, here it is just reported in the profile.
-    if (searchRequest.getFacetsCount() > 0 && profileResult != null) {
-      profileResult.setDrillDownQuery(addDrillDowns(indexState, query).toString());
-    }
-
     Highlight highlight = searchRequest.getHighlight();
     HighlightFetchTask highlightFetchTask = null;
     if (!highlight.getFieldsList().isEmpty()) {
       highlightFetchTask =
-          new HighlightFetchTask(indexState, query, HighlighterService.getInstance(), highlight);
+          new HighlightFetchTask(
+              indexState, finalQuery, HighlighterService.getInstance(), highlight);
     }
 
     HitsLoggerFetchTask hitsLoggerFetchTask = null;
@@ -628,11 +628,6 @@ public class SearchRequestProcessor {
     } else {
       return ((SimpleQueryParser) qp).parse(text);
     }
-  }
-
-  /** Fold in any drillDowns requests into the query. */
-  private static DrillDownQuery addDrillDowns(IndexState state, Query q) {
-    return new DrillDownQuery(state.getFacetsConfig(), q);
   }
 
   /**

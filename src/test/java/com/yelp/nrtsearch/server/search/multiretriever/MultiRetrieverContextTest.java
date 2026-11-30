@@ -17,14 +17,20 @@ package com.yelp.nrtsearch.server.search.multiretriever;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
 import com.yelp.nrtsearch.server.search.collectors.DocCollector;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import org.apache.lucene.index.MultiReader;
+import org.apache.lucene.index.Term;
+import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.Query;
+import org.apache.lucene.search.TermQuery;
 import org.junit.Test;
 
 public class MultiRetrieverContextTest {
@@ -97,5 +103,57 @@ public class MultiRetrieverContextTest {
   @Test(expected = IllegalArgumentException.class)
   public void testEmptyThrows() {
     MultiRetrieverContext.newBuilder().build();
+  }
+
+  private static RetrieverContext retrieverOf(String name, RetrieverQuery retrieverQuery) {
+    return RetrieverContext.newBuilder(name)
+        .retrieverType(RetrieverContext.RetrieverType.TEXT)
+        .retrieverQuery(retrieverQuery)
+        .docCollector(mock(DocCollector.class))
+        .build();
+  }
+
+  @Test
+  public void testUnionRewrittenQueriesBeforeRetrieversRewritten() throws IOException {
+    RetrieverQuery first = new RetrieverQuery(new MatchAllDocsQuery());
+    RetrieverQuery second = new RetrieverQuery(new MatchAllDocsQuery());
+    MultiRetrieverContext context =
+        MultiRetrieverContext.newBuilder()
+            .addRetrieverContext(retrieverOf("first", first))
+            .addRetrieverContext(retrieverOf("second", second))
+            .build();
+
+    assertThrows(IllegalStateException.class, context::unionRewrittenQueries);
+    first.rewrite(new IndexSearcher(new MultiReader()));
+    assertThrows(IllegalStateException.class, context::unionRewrittenQueries);
+  }
+
+  @Test
+  public void testUnionRewrittenQueriesInRequestOrder() throws IOException {
+    Query firstQuery = new TermQuery(new Term("f", "a"));
+    Query secondQuery = new TermQuery(new Term("f", "b"));
+    // A single clause boolean query rewrites to its clause, so the union must use the rewritten
+    // queries, not the parsed ones
+    RetrieverQuery first =
+        new RetrieverQuery(
+            new BooleanQuery.Builder().add(firstQuery, BooleanClause.Occur.SHOULD).build());
+    RetrieverQuery second =
+        new RetrieverQuery(
+            new BooleanQuery.Builder().add(secondQuery, BooleanClause.Occur.SHOULD).build());
+    IndexSearcher searcher = new IndexSearcher(new MultiReader());
+    first.rewrite(searcher);
+    second.rewrite(searcher);
+    MultiRetrieverContext context =
+        MultiRetrieverContext.newBuilder()
+            .addRetrieverContext(retrieverOf("first", first))
+            .addRetrieverContext(retrieverOf("second", second))
+            .build();
+
+    Query expected =
+        new BooleanQuery.Builder()
+            .add(firstQuery, BooleanClause.Occur.SHOULD)
+            .add(secondQuery, BooleanClause.Occur.SHOULD)
+            .build();
+    assertEquals(expected, context.unionRewrittenQueries());
   }
 }

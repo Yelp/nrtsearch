@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.atomic.DoubleAdder;
+import java.util.function.Supplier;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.search.Query;
 
@@ -46,6 +47,18 @@ public class HighlightFetchTask implements FetchTask {
   public HighlightFetchTask(
       IndexState indexState,
       Query searchQuery,
+      HighlighterService highlighterService,
+      Highlight highlight) {
+    this(indexState, () -> searchQuery, highlighterService, highlight);
+  }
+
+  /**
+   * @param searchQuery supplier of the search query, only resolved when a highlighter needs it, so
+   *     the query does not have to be available when the task is created
+   */
+  public HighlightFetchTask(
+      IndexState indexState,
+      Supplier<Query> searchQuery,
       HighlighterService highlighterService,
       Highlight highlight) {
     this.indexState = indexState;
