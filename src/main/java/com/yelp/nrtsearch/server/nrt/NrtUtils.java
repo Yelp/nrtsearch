@@ -30,13 +30,26 @@ import org.apache.lucene.codecs.CodecUtil;
 import org.apache.lucene.index.CorruptIndexException;
 import org.apache.lucene.replicator.nrt.FileMetaData;
 import org.apache.lucene.replicator.nrt.Node;
+import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.IOContext;
 import org.apache.lucene.store.IndexInput;
+import org.apache.lucene.store.ReadOnceHint;
 
 public class NrtUtils {
+  /**
+   * Context to read the header and footer of a local file. This is read once, so MMapDirectory maps
+   * it in a confined arena that is closed with the input, and the preload predicate does not load
+   * the whole file (see {@link com.yelp.nrtsearch.server.config.IndexPreloadConfig}). It is also
+   * random access, so the OS does not read ahead from the header. With {@link IOContext#READONCE}
+   * the read advice is sequential, which reads ahead into data that may have been dropped from the
+   * page cache by an EVICT rule.
+   */
+  static final IOContext READ_HEADER_FOOTER_CONTEXT =
+      IOContext.DEFAULT.withHints(ReadOnceHint.INSTANCE, DataAccessHint.RANDOM);
 
   /**
-   * Modified version of {@link Node} implementation that opens files with the READONCE io context.
+   * Modified version of {@link Node} implementation that opens files with a read once, random
+   * access io context.
    *
    * @param fileName the name of the file to read
    * @param cache a map to cache file metadata
@@ -61,7 +74,7 @@ public class NrtUtils {
       long length;
       byte[] header;
       byte[] footer;
-      try (IndexInput in = node.getDirectory().openInput(fileName, IOContext.READONCE)) {
+      try (IndexInput in = node.getDirectory().openInput(fileName, READ_HEADER_FOOTER_CONTEXT)) {
         try {
           length = in.length();
           header = CodecUtil.readIndexHeader(in);

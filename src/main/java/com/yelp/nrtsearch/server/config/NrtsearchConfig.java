@@ -83,7 +83,7 @@ public class NrtsearchConfig {
   private final List<String> pluginSearchPath;
   private final String serviceName;
   private final ThreadPoolConfiguration threadPoolConfiguration;
-  private final IndexPreloadConfig preloadConfig;
+  private final PageCachePolicyConfig pageCachePolicyConfig;
   private final QueryCacheConfig queryCacheConfig;
   private final WarmerConfig warmerConfig;
   private final boolean virtualSharding;
@@ -115,6 +115,7 @@ public class NrtsearchConfig {
   private final long newNRTPointDeadlineMs;
   private final long replicationRpcDeadlineMs;
   private final DirectoryFactory.MMapGrouping mmapGrouping;
+  private final DirectoryFactory.MMapReadAdvice mmapReadAdvice;
   private final boolean requireIdField;
   private final boolean s3RefreshUpload;
   private final boolean s3ReplicaRefreshDownload;
@@ -163,7 +164,7 @@ public class NrtsearchConfig {
             NrtsearchConfig::getPluginSearchPath,
             List.of(DEFAULT_PLUGIN_SEARCH_PATH.toString()));
     serviceName = configReader.getString("serviceName", DEFAULT_SERVICE_NAME);
-    preloadConfig = IndexPreloadConfig.fromConfig(configReader);
+    pageCachePolicyConfig = PageCachePolicyConfig.fromConfig(configReader);
     queryCacheConfig = QueryCacheConfig.fromConfig(configReader);
     warmerConfig = WarmerConfig.fromConfig(configReader);
     virtualSharding = configReader.getBoolean("virtualSharding", false);
@@ -200,6 +201,11 @@ public class NrtsearchConfig {
             "mmapGrouping",
             o -> DirectoryFactory.parseMMapGrouping(o.toString()),
             DirectoryFactory.MMapGrouping.SEGMENT);
+    mmapReadAdvice =
+        configReader.get(
+            "mmapReadAdvice",
+            o -> DirectoryFactory.parseMMapReadAdvice(o.toString()),
+            DirectoryFactory.MMapReadAdvice.NONE);
     useSeparateCommitExecutor = configReader.getBoolean("useSeparateCommitExecutor", false);
     requireIdField = configReader.getBoolean("requireIdField", true);
     s3RefreshUpload = configReader.getBoolean("s3RefreshUpload", false);
@@ -294,8 +300,29 @@ public class NrtsearchConfig {
     return this.pluginSearchPath;
   }
 
+  /**
+   * Get the preload config for indices without index specific page cache rules.
+   *
+   * @return preload config for the global page cache rules
+   * @deprecated use {@link #getPreloadConfig(String)}, which includes index specific rules
+   */
+  @Deprecated
   public IndexPreloadConfig getPreloadConfig() {
-    return preloadConfig;
+    return new IndexPreloadConfig(pageCachePolicyConfig.getGlobalPolicy());
+  }
+
+  /**
+   * Get the preload config for an index, based on its page cache policy.
+   *
+   * @param indexName index name
+   * @return index preload config
+   */
+  public IndexPreloadConfig getPreloadConfig(String indexName) {
+    return new IndexPreloadConfig(pageCachePolicyConfig.forIndex(indexName));
+  }
+
+  public PageCachePolicyConfig getPageCachePolicyConfig() {
+    return pageCachePolicyConfig;
   }
 
   public QueryCacheConfig getQueryCacheConfig() {
@@ -406,6 +433,10 @@ public class NrtsearchConfig {
 
   public DirectoryFactory.MMapGrouping getMMapGrouping() {
     return mmapGrouping;
+  }
+
+  public DirectoryFactory.MMapReadAdvice getMMapReadAdvice() {
+    return mmapReadAdvice;
   }
 
   public IndexLiveSettings getLiveSettingsOverride(String indexName) {

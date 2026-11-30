@@ -264,6 +264,18 @@ The ``exactVectorQuery`` computes similarity with the quantized vectors by defau
 vector search type. Set ``full_precision`` to ``true`` to use the full precision vectors instead. This is useful as the
 rescore query of a ``queryRescorer``, to rescore the hits of any first pass query with full precision vector similarity.
 
+Quantized vector search only reads the full precision vectors for rescoring and merging, but on replicas they are loaded
+into the OS page cache when the index files are copied. Since they are several times larger than the quantized vectors,
+they can push hot index data out of memory. Replicas can drop them from the page cache, while still reading them on demand
+for rescoring, with a ``pageCache`` ``EVICT`` rule. This should be used with ``mmapReadAdvice: BY_CONTEXT``, otherwise
+OS readahead reads much of the evicted data back into the page cache. See :doc:`server_configuration` for details::
+
+    mmapReadAdvice: BY_CONTEXT
+    pageCache:
+      rules:
+        - files: ["*QuantizedVectorsFormat_*.vec"]
+          action: EVICT
+
 Optimizing Search Queries
 -------------------------
 
