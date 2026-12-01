@@ -20,7 +20,16 @@ import static com.yelp.nrtsearch.server.search.KnnUtils.buildAndResolveKnnQuery;
 import com.yelp.nrtsearch.server.doc.DocLookup;
 import com.yelp.nrtsearch.server.doc.SharedDocContext;
 import com.yelp.nrtsearch.server.field.FieldDef;
-import com.yelp.nrtsearch.server.grpc.*;
+import com.yelp.nrtsearch.server.grpc.Blender;
+import com.yelp.nrtsearch.server.grpc.DeadlineUtils;
+import com.yelp.nrtsearch.server.grpc.KnnQuery;
+import com.yelp.nrtsearch.server.grpc.ProfileResult;
+import com.yelp.nrtsearch.server.grpc.QuerySortField;
+import com.yelp.nrtsearch.server.grpc.Retriever;
+import com.yelp.nrtsearch.server.grpc.SearchRequest;
+import com.yelp.nrtsearch.server.grpc.SearchResponse;
+import com.yelp.nrtsearch.server.grpc.TextRetriever;
+import com.yelp.nrtsearch.server.grpc.TotalHits;
 import com.yelp.nrtsearch.server.handler.SearchHandler;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.ShardState;
@@ -97,7 +106,8 @@ public class MultiRetrieverSearch {
             searchExecutor,
             diagnostics,
             profileResultBuilder,
-            hitsToLog);
+            hitsToLog,
+            handlerName);
     TopDocs hits = multiRetrieverResult.topDocs();
 
     DeadlineUtils.checkDeadline(
@@ -110,9 +120,10 @@ public class MultiRetrieverSearch {
     // top-K per retriever. For KNN retrievers this is equivalent (KnnFloatVectorQuery is
     // inherently bounded to k). For text retrievers, counts may include documents beyond
     // the topHits recall window if the underlying query matches more docs than topHits.
-    boolean hasAggregations =
-        !searchRequest.getFacetsList().isEmpty() || searchRequest.getCollectorsCount() > 0;
-    if (!searchRequest.getFacetsList().isEmpty()) {
+    boolean hasFacets = !searchRequest.getFacetsList().isEmpty();
+    boolean hasCollectors = searchRequest.getCollectorsCount() > 0;
+    boolean hasAggregations = hasFacets || hasCollectors;
+    if (hasFacets) {
       SearcherResult searcherResult =
           SearchExecutionUtils.runDrillSidewaysSearch(
               s,
@@ -127,7 +138,7 @@ public class MultiRetrieverSearch {
           .getResponseBuilder()
           .putAllCollectorResults(searcherResult.getCollectorResults());
       hits = new TopDocs(searcherResult.getTopDocs().totalHits, hits.scoreDocs);
-    } else if (searchRequest.getCollectorsCount() > 0) {
+    } else if (hasCollectors) {
       SearcherResult searcherResult =
           SearchExecutionUtils.executeSearch(s.searcher(), searchContext);
       searchContext
@@ -183,6 +194,7 @@ public class MultiRetrieverSearch {
    *     {@link SearchContext#getHitsToLog()}, but the query-then-fetch streaming search flow builds
    *     its context with an unbounded logging limit, so it passes the limit from the request
    *     instead.
+   * @param handlerName name of the calling handler, for deadline check labels
    */
   static Result executeMultiRetriever(
       SearchContext searchContext,
@@ -190,7 +202,8 @@ public class MultiRetrieverSearch {
       ExecutorService searchExecutor,
       SearchResponse.Diagnostics.Builder diagnostics,
       ProfileResult.Builder profileResultBuilder,
-      int hitsToLog)
+      int hitsToLog,
+      String handlerName)
       throws InterruptedException {
     MultiRetrieverContext multiRetrieverContext = searchContext.getMultiRetrieverContext();
     LinkedHashMap<String, RetrieverContext> retrieverContexts =
@@ -260,7 +273,7 @@ public class MultiRetrieverSearch {
       }
     }
 
-    DeadlineUtils.checkDeadline("SearchHandler: post retriever recall", diagnostics, "SEARCH");
+    DeadlineUtils.checkDeadline(handlerName + ": post retriever recall", diagnostics, "SEARCH");
 
     LinkedHashMap<String, TopDocs> retrieverTopDocs = new LinkedHashMap<>();
     retrieverResults.forEach((name, result) -> retrieverTopDocs.put(name, result.topDocs()));
