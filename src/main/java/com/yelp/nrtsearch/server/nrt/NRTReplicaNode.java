@@ -102,7 +102,7 @@ public class NRTReplicaNode extends ReplicaNode {
               this,
               isolatedReplicaConfig);
     } else if (s3ReplicaRefreshDownload) {
-      copyJobManager = new NrtPushRemoteCopyJobManager(nrtDataManager, this);
+      copyJobManager = new NrtPushRemoteCopyJobManager(indexName, nrtDataManager, this);
     } else {
       copyJobManager =
           new GrpcCopyJobManager(indexName, indexId, primaryAddress, ackedCopy, this, id);
@@ -150,6 +150,31 @@ public class NRTReplicaNode extends ReplicaNode {
    */
   public boolean hasPrimaryConnection() {
     return primaryAddress != null;
+  }
+
+  /**
+   * Get if the searcher manager has been created. {@link #start(long)} creates it after Lucene's
+   * startup sync, so it is null before then, including while that sync runs. {@link
+   * #getCurrentSearchingVersion()} cannot be called until this is true.
+   *
+   * @return true if the searcher manager exists
+   */
+  public synchronized boolean hasSearcherManager() {
+    return mgr != null;
+  }
+
+  /**
+   * Get the version of the NRT point copy in progress. A failed or cancelled copy is ignored, since
+   * it will not be applied.
+   *
+   * @return version being copied, or -1 if no copy is in progress
+   */
+  public synchronized long getCurrentCopyVersion() {
+    CopyJob job = curNRTCopy;
+    if (job == null || job.getFailed() || job.getCopyState() == null) {
+      return -1;
+    }
+    return job.getCopyState().version();
   }
 
   /**

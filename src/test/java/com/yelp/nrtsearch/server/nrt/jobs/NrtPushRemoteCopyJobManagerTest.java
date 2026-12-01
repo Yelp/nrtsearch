@@ -25,6 +25,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.yelp.nrtsearch.server.monitoring.NrtMetrics;
 import com.yelp.nrtsearch.server.nrt.NRTReplicaNode;
 import com.yelp.nrtsearch.server.nrt.NrtDataManager;
 import com.yelp.nrtsearch.server.nrt.state.NrtFileMetaData;
@@ -45,6 +46,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.class)
 public class NrtPushRemoteCopyJobManagerTest {
+  private static final String TEST_INDEX_NAME = "test_index";
 
   @Mock private NrtDataManager mockDataManager;
   @Mock private NRTReplicaNode mockReplicaNode;
@@ -54,7 +56,8 @@ public class NrtPushRemoteCopyJobManagerTest {
 
   @Before
   public void setUp() {
-    copyJobManager = new NrtPushRemoteCopyJobManager(mockDataManager, mockReplicaNode);
+    copyJobManager =
+        new NrtPushRemoteCopyJobManager(TEST_INDEX_NAME, mockDataManager, mockReplicaNode);
   }
 
   @Test
@@ -91,6 +94,10 @@ public class NrtPushRemoteCopyJobManagerTest {
         new NrtDataManager.PointStateWithTimestamp(pointState, timestamp);
 
     when(mockDataManager.getTargetPointState(null)).thenReturn(pointStateWithTimestamp);
+    // test point state is version 1, newer than both the searching and in progress versions
+    when(mockReplicaNode.hasSearcherManager()).thenReturn(true);
+    when(mockReplicaNode.getCurrentSearchingVersion()).thenReturn(0L);
+    when(mockReplicaNode.getCurrentCopyVersion()).thenReturn(-1L);
 
     CopyJob copyJob = copyJobManager.newCopyJob("test_reason", null, null, true, mockOnceDone);
 
@@ -107,19 +114,76 @@ public class NrtPushRemoteCopyJobManagerTest {
   @Test
   public void testNewCopyJob_remoteVersionSameAsCurrent() throws IOException {
     // test point state is version 1
-    assertStaleRemoteVersionSkipped(1);
+    assertStaleRemoteVersionSkipped(1, -1);
   }
 
   @Test
   public void testNewCopyJob_remoteVersionOlderThanCurrent() throws IOException {
-    assertStaleRemoteVersionSkipped(2);
+    assertStaleRemoteVersionSkipped(2, -1);
   }
 
-  private void assertStaleRemoteVersionSkipped(long currentVersion) throws IOException {
+  /** A second notification while S3 still has the version being copied must not restart it. */
+  @Test
+  public void testNewCopyJob_remoteVersionSameAsInProgressCopy() throws IOException {
+    assertStaleRemoteVersionSkipped(0, 1);
+  }
+
+  /** S3 has a newer version than the one being copied, so a job is created to replace that copy. */
+  @Test
+  public void testNewCopyJob_remoteVersionNewerThanInProgressCopy() throws IOException {
+    NrtPointState pointState = createTestPointState(3);
+    when(mockDataManager.getTargetPointState(null))
+        .thenReturn(new NrtDataManager.PointStateWithTimestamp(pointState, Instant.now()));
+    when(mockReplicaNode.hasSearcherManager()).thenReturn(true);
+    when(mockReplicaNode.getCurrentSearchingVersion()).thenReturn(1L);
+    when(mockReplicaNode.getCurrentCopyVersion()).thenReturn(2L);
+
+    CopyJob copyJob = copyJobManager.newCopyJob("test_reason", null, null, true, mockOnceDone);
+
+    assertEquals(pointState, ((RemoteCopyJob) copyJob).getPointState());
+  }
+
+  /** S3 is newer than the searching version, but not than the copy in progress. */
+  @Test
+  public void testNewCopyJob_remoteVersionBetweenCurrentAndInProgressCopy() throws IOException {
+    when(mockDataManager.getTargetPointState(null))
+        .thenReturn(
+            new NrtDataManager.PointStateWithTimestamp(createTestPointState(2), Instant.now()));
+    when(mockReplicaNode.hasSearcherManager()).thenReturn(true);
+    when(mockReplicaNode.getCurrentSearchingVersion()).thenReturn(1L);
+    when(mockReplicaNode.getCurrentCopyVersion()).thenReturn(3L);
+
+    try {
+      copyJobManager.newCopyJob("test_reason", null, null, true, mockOnceDone);
+      fail("Expected NodeCommunicationException for S3 version older than in progress copy");
+    } catch (NodeCommunicationException e) {
+      assertTrue(e.getMessage().contains("S3 point state version 2 is not newer"));
+    }
+  }
+
+  /** ReplicaNode.start() can sync on startup before the searcher manager exists. */
+  @Test
+  public void testNewCopyJob_startupSyncNoSearcherManager() throws IOException {
+    NrtPointState pointState = createTestPointState();
+    when(mockDataManager.getTargetPointState(null))
+        .thenReturn(new NrtDataManager.PointStateWithTimestamp(pointState, Instant.now()));
+    when(mockReplicaNode.hasSearcherManager()).thenReturn(false);
+
+    CopyJob copyJob = copyJobManager.newCopyJob("sync on startup", null, null, true, mockOnceDone);
+
+    assertEquals(pointState, ((RemoteCopyJob) copyJob).getPointState());
+    verify(mockReplicaNode, never()).getCurrentSearchingVersion();
+  }
+
+  private void assertStaleRemoteVersionSkipped(long currentVersion, long copyVersion)
+      throws IOException {
     when(mockDataManager.getTargetPointState(null))
         .thenReturn(
             new NrtDataManager.PointStateWithTimestamp(createTestPointState(), Instant.now()));
+    when(mockReplicaNode.hasSearcherManager()).thenReturn(true);
     when(mockReplicaNode.getCurrentSearchingVersion()).thenReturn(currentVersion);
+    when(mockReplicaNode.getCurrentCopyVersion()).thenReturn(copyVersion);
+    double skipsBefore = NrtMetrics.nrtPointStaleSkip.labelValues(TEST_INDEX_NAME).get();
 
     try {
       copyJobManager.newCopyJob("test_reason", null, null, true, mockOnceDone);
@@ -127,6 +191,8 @@ public class NrtPushRemoteCopyJobManagerTest {
     } catch (NodeCommunicationException e) {
       assertTrue(e.getMessage().contains("S3 point state version 1 is not newer"));
     }
+    assertEquals(
+        skipsBefore + 1, NrtMetrics.nrtPointStaleSkip.labelValues(TEST_INDEX_NAME).get(), 0);
   }
 
   @Test
@@ -183,7 +249,10 @@ public class NrtPushRemoteCopyJobManagerTest {
   }
 
   private NrtPointState createTestPointState() {
-    long version = 1;
+    return createTestPointState(1);
+  }
+
+  private NrtPointState createTestPointState(long version) {
     long gen = 3;
     byte[] infosBytes = new byte[] {1, 2, 3, 4, 5};
     long primaryGen = 5;
