@@ -97,6 +97,8 @@ public class SearchExecutionUtils {
    * Builds a {@link DrillSidewaysImpl}, executes the search, writes facet results to the response
    * builder, and returns the {@link SearcherResult} from the drill sideways pass.
    *
+   * @param profileResultBuilder if not null, the drill down query is reported in it. It is built
+   *     here, from the final query, so for a multi retriever request this is after blending.
    * @param topDocsForSample top docs to use for {@link FacetTopDocs#facetTopDocsSample}. Pass the
    *     pre-blended hits for multi-retriever queries (where ranking is already determined), or
    *     {@code null} to use the top docs produced by this search (single-retriever path).
@@ -108,9 +110,13 @@ public class SearchExecutionUtils {
       SearchContext searchContext,
       SearchRequest searchRequest,
       SearchResponse.Diagnostics.Builder diagnostics,
+      ProfileResult.Builder profileResultBuilder,
       TopDocs topDocsForSample)
       throws IOException {
-    DrillDownQuery ddq = (DrillDownQuery) searchContext.getQuery();
+    DrillDownQuery ddq = new DrillDownQuery(indexState.getFacetsConfig(), searchContext.getQuery());
+    if (profileResultBuilder != null) {
+      profileResultBuilder.setDrillDownQuery(ddq.toString());
+    }
     List<FacetResult> grpcFacetResults = new ArrayList<>();
     // Run the drill sideways search on the direct executor to run subtasks in the
     // current (grpc) thread. If we use the search thread pool for this, it can cause a

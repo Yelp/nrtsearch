@@ -296,6 +296,7 @@ public class SearchStreamHandler
                   state.searchContext,
                   searchRequest,
                   diagnostics,
+                  profileResultBuilder,
                   hits);
           responseBuilder.putAllCollectorResults(searcherResult.getCollectorResults());
           hits = new TopDocs(searcherResult.getTopDocs().totalHits, hits.scoreDocs);
@@ -334,6 +335,7 @@ public class SearchStreamHandler
                   state.searchContext,
                   searchRequest,
                   diagnostics,
+                  profileResultBuilder,
                   null);
         } else {
           searcherResult =

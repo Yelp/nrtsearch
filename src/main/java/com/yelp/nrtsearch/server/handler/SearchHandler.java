@@ -186,7 +186,14 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
         if (!searchRequest.getFacetsList().isEmpty()) {
           SearcherResult searcherResult =
               SearchExecutionUtils.runDrillSidewaysSearch(
-                  s, indexState, shardState, searchContext, searchRequest, diagnostics, hits);
+                  s,
+                  indexState,
+                  shardState,
+                  searchContext,
+                  searchRequest,
+                  diagnostics,
+                  profileResultBuilder,
+                  hits);
           searchContext
               .getResponseBuilder()
               .putAllCollectorResults(searcherResult.getCollectorResults());
@@ -225,7 +232,14 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
         if (!searchRequest.getFacetsList().isEmpty()) {
           searcherResult =
               SearchExecutionUtils.runDrillSidewaysSearch(
-                  s, indexState, shardState, searchContext, searchRequest, diagnostics, null);
+                  s,
+                  indexState,
+                  shardState,
+                  searchContext,
+                  searchRequest,
+                  diagnostics,
+                  profileResultBuilder,
+                  null);
         } else {
           searcherResult = SearchExecutionUtils.executeSearch(s.searcher(), searchContext);
         }

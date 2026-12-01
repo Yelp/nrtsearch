@@ -18,6 +18,7 @@ package com.yelp.nrtsearch.server.highlights;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.apache.lucene.search.Query;
 
 /** Holds the context from the search request required to build highlights. */
@@ -28,7 +29,7 @@ public class HighlightSettings {
   private final String[] postTags;
   private final int fragmentSize;
   private final int maxNumFragments;
-  private final Query highlightQuery;
+  private final Supplier<Query> highlightQuery;
   private final boolean fieldMatch;
   private final boolean scoreOrdered;
   private final String fragmenter;
@@ -59,6 +60,44 @@ public class HighlightSettings {
       boolean topBoostOnly,
       int maxNumberOfHighlightedPhrasePerFragment,
       Map<String, Object> customHighlighterParams) {
+    this(
+        highlighter,
+        preTags,
+        postTags,
+        fragmentSize,
+        maxNumFragments,
+        fixed(highlightQuery),
+        fieldMatch,
+        scoreOrdered,
+        fragmenter,
+        discreteMultivalue,
+        boundaryScanner,
+        boundaryChars,
+        boundaryMaxScan,
+        boundaryScannerLocale,
+        topBoostOnly,
+        maxNumberOfHighlightedPhrasePerFragment,
+        customHighlighterParams);
+  }
+
+  private HighlightSettings(
+      Highlighter highlighter,
+      String[] preTags,
+      String[] postTags,
+      int fragmentSize,
+      int maxNumFragments,
+      Supplier<Query> highlightQuery,
+      boolean fieldMatch,
+      boolean scoreOrdered,
+      String fragmenter,
+      boolean discreteMultivalue,
+      String boundaryScanner,
+      char[] boundaryChars,
+      int boundaryMaxScan,
+      Locale boundaryScannerLocale,
+      boolean topBoostOnly,
+      int maxNumberOfHighlightedPhrasePerFragment,
+      Map<String, Object> customHighlighterParams) {
     this.highlighter = highlighter;
     this.preTags = preTags;
     this.postTags = postTags;
@@ -78,6 +117,10 @@ public class HighlightSettings {
     this.customHighlighterParams = customHighlighterParams;
   }
 
+  private static Supplier<Query> fixed(Query query) {
+    return () -> query;
+  }
+
   public Builder toBuilder() {
     return new Builder()
         .withHighlighter(this.highlighter)
@@ -85,7 +128,7 @@ public class HighlightSettings {
         .withPostTags(this.postTags)
         .withFragmentSize(this.fragmentSize)
         .withMaxNumFragments(this.maxNumFragments)
-        .withHighlightQuery(this.highlightQuery)
+        .withHighlightQuerySupplier(this.highlightQuery)
         .withFieldMatch(this.fieldMatch)
         .withScoreOrdered(this.scoreOrdered)
         .withFragmenter(this.fragmenter)
@@ -119,7 +162,16 @@ public class HighlightSettings {
     return maxNumFragments;
   }
 
+  /**
+   * Get the query to highlight. It may be resolved lazily, so this can throw if the query is not
+   * available yet.
+   */
   public Query getHighlightQuery() {
+    return highlightQuery == null ? null : highlightQuery.get();
+  }
+
+  /** Get the highlight query without resolving it, so that it can be passed on lazily. */
+  Supplier<Query> getHighlightQuerySupplier() {
     return highlightQuery;
   }
 
@@ -181,7 +233,7 @@ public class HighlightSettings {
         + ", maxNumFragments="
         + maxNumFragments
         + ", highlightQuery="
-        + highlightQuery
+        + (highlightQuery == null ? null : "<lazy>")
         + ", fieldMatch="
         + fieldMatch
         + ", scoreOrdered="
@@ -216,7 +268,7 @@ public class HighlightSettings {
     private String[] postTags;
     private int fragmentSize;
     private int maxNumFragments;
-    private Query highlightQuery;
+    private Supplier<Query> highlightQuery;
     private boolean fieldMatch;
     private boolean scoreOrdered;
     private String fragmenter;
@@ -257,6 +309,14 @@ public class HighlightSettings {
     }
 
     public Builder withHighlightQuery(Query highlightQuery) {
+      this.highlightQuery = fixed(highlightQuery);
+      return this;
+    }
+
+    /**
+     * Set the highlight query to be resolved when it is first needed, not when settings are built.
+     */
+    public Builder withHighlightQuerySupplier(Supplier<Query> highlightQuery) {
       this.highlightQuery = highlightQuery;
       return this;
     }
