@@ -2,6 +2,11 @@
   "indexName": "test_index",
   "field": [
     {
+      "name": "id",
+      "type": "_ID",
+      "storeDocValues": true
+    },
+    {
       "name": "sorted_doc_values_facet_field",
       "type": "ATOM",
       "storeDocValues": true,

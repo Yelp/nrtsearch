@@ -201,7 +201,7 @@ public class NrtsearchConfig {
             o -> DirectoryFactory.parseMMapGrouping(o.toString()),
             DirectoryFactory.MMapGrouping.SEGMENT);
     useSeparateCommitExecutor = configReader.getBoolean("useSeparateCommitExecutor", false);
-    requireIdField = configReader.getBoolean("requireIdField", false);
+    requireIdField = configReader.getBoolean("requireIdField", true);
     s3RefreshUpload = configReader.getBoolean("s3RefreshUpload", false);
     s3ReplicaRefreshDownload = configReader.getBoolean("s3ReplicaRefreshDownload", false);
     s3RefreshNotifyAfterUpload = configReader.getBoolean("s3RefreshNotifyAfterUpload", false);

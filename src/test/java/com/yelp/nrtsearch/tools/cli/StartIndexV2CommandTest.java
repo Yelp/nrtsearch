@@ -53,7 +53,8 @@ public class StartIndexV2CommandTest {
   @Test
   public void testStartIndexV2() throws IOException {
     TestServer server = getTestServer();
-    server.createIndex("test_index");
+    // Register fields with an _ID field, required to start the index
+    server.createSimpleIndex("test_index");
 
     assertTrue(server.indices().contains("test_index"));
     assertFalse(server.isStarted("test_index"));

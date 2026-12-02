@@ -57,6 +57,7 @@ public class WarmingUtilsSearchTest extends ServerTestCase {
       docs.add(
           AddDocumentRequest.newBuilder()
               .setIndexName(name)
+              .putFields("id", MultiValuedField.newBuilder().addValue(String.valueOf(i)).build())
               .putFields(
                   "doc_id", MultiValuedField.newBuilder().addValue(String.valueOf(i)).build())
               .putFields(

@@ -38,6 +38,7 @@ import com.yelp.nrtsearch.server.grpc.SearchResponse.Hit.FieldValue.Vector;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.query.vector.NrtKnnFloatVectorQuery;
 import com.yelp.nrtsearch.server.query.vector.VectorRescoreQuery;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -101,6 +102,7 @@ public class VectorFieldDefTest extends ServerTestCase {
       documentRequests.add(
           AddDocumentRequest.newBuilder()
               .setIndexName(indexName)
+              .putFields("id", TestDocumentHelper.nextId())
               .putAllFields(getFieldsMapForOneDocument(value))
               .build());
     }
@@ -126,6 +128,7 @@ public class VectorFieldDefTest extends ServerTestCase {
         docs.add(
             AddDocumentRequest.newBuilder()
                 .setIndexName(VECTOR_SEARCH_INDEX_NAME)
+                .putFields("id", TestDocumentHelper.nextId())
                 .putFields(
                     "vector_l2_norm",
                     MultiValuedField.newBuilder()
@@ -340,6 +343,7 @@ public class VectorFieldDefTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(DEFAULT_TEST_INDEX)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 FIELD_NAME,
                 AddDocumentRequest.MultiValuedField.newBuilder()
@@ -1638,6 +1642,7 @@ public class VectorFieldDefTest extends ServerTestCase {
     documents.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(VECTOR_SEARCH_INDEX_NAME)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "byte_vector_l2_norm",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("[128, 5, 100]").build())
@@ -1656,6 +1661,7 @@ public class VectorFieldDefTest extends ServerTestCase {
     documents.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(VECTOR_SEARCH_INDEX_NAME)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "byte_vector_l2_norm",
                 AddDocumentRequest.MultiValuedField.newBuilder()

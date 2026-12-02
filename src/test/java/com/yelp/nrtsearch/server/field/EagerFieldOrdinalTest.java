@@ -29,6 +29,7 @@ import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.TermsCollector;
 import com.yelp.nrtsearch.server.index.ShardState;
 import com.yelp.nrtsearch.server.search.GlobalOrdinalLookup;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,6 +41,7 @@ import org.apache.lucene.index.IndexReader;
 import org.junit.Test;
 
 public class EagerFieldOrdinalTest extends ServerTestCase {
+
   private static final String NOT_EAGER_TEXT_FIELD = "text_field";
   private static final String EAGER_TEXT_FIELD = "eager_text_field";
   private static final String NOT_EAGER_ATOM_FIELD = "atom_field";
@@ -73,6 +75,7 @@ public class EagerFieldOrdinalTest extends ServerTestCase {
     AddDocumentRequest request =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(NOT_EAGER_TEXT_FIELD, MultiValuedField.newBuilder().addValue("v1").build())
             .putFields(EAGER_TEXT_FIELD, MultiValuedField.newBuilder().addValue("v3").build())
             .putFields(
@@ -94,6 +97,7 @@ public class EagerFieldOrdinalTest extends ServerTestCase {
     request =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(NOT_EAGER_TEXT_FIELD, MultiValuedField.newBuilder().addValue("v2").build())
             .putFields(EAGER_TEXT_FIELD, MultiValuedField.newBuilder().addValue("v4").build())
             .putFields(
@@ -210,6 +214,7 @@ public class EagerFieldOrdinalTest extends ServerTestCase {
     AddDocumentRequest request =
         AddDocumentRequest.newBuilder()
             .setIndexName(DEFAULT_TEST_INDEX)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(NOT_EAGER_TEXT_FIELD, MultiValuedField.newBuilder().addValue("v2").build())
             .putFields(EAGER_TEXT_FIELD, MultiValuedField.newBuilder().addValue("v4").build())
             .putFields(

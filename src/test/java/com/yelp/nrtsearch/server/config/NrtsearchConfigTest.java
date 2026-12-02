@@ -242,14 +242,14 @@ public class NrtsearchConfigTest {
   public void testRequireIdField_default() {
     String config = "nodeName: \"server_foo\"";
     NrtsearchConfig luceneConfig = getForConfig(config);
-    assertFalse(luceneConfig.getRequireIdField());
+    assertTrue(luceneConfig.getRequireIdField());
   }
 
   @Test
   public void testRequireIdField_set() {
-    String config = "requireIdField: true";
+    String config = "requireIdField: false";
     NrtsearchConfig luceneConfig = getForConfig(config);
-    assertTrue(luceneConfig.getRequireIdField());
+    assertFalse(luceneConfig.getRequireIdField());
   }
 
   @Test

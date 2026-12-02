@@ -49,7 +49,8 @@ public class ReadyCommandTest {
   }
 
   private void createIndex(String indexName) {
-    server.createIndex(indexName);
+    // Register fields with an _ID field, required to start the index
+    server.createSimpleIndex(indexName);
   }
 
   private void startIndex(String indexName) {

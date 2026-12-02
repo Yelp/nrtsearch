@@ -28,6 +28,7 @@ import com.yelp.nrtsearch.server.grpc.Query;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.SearchResponse;
 import com.yelp.nrtsearch.server.grpc.TermQuery;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,6 +42,7 @@ public class TextFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "hierarchy_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder()
@@ -76,6 +78,7 @@ public class TextFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "sorted_doc_values_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder()
@@ -107,6 +110,7 @@ public class TextFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "sorted_doc_values_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder()
@@ -138,6 +142,7 @@ public class TextFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "flat_facet_field_single_valued",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("John").build())
@@ -145,6 +150,7 @@ public class TextFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "sorted_doc_values_facet_field_single_valued",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("John").build())
@@ -152,6 +158,7 @@ public class TextFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "hierarchy_facet_field_single_valued",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("John").build())

@@ -118,7 +118,9 @@ public class StartIndexProcessor {
     if (requireIdField && indexState.getIdFieldDef().isEmpty()) {
       throw new IllegalArgumentException(
           String.format(
-              "Index %s must have an _ID field defined to be started", indexState.getName()));
+              "Index %s must have an _ID field defined to be started. To allow starting indices"
+                  + " without an _ID field, set requireIdField: false in the server configuration",
+              indexState.getName()));
     }
 
     final ShardState shardState = indexState.getShard(0);
