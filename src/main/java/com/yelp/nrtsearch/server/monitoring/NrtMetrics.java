@@ -54,6 +54,14 @@ public class NrtMetrics {
           .help("Number of failed nrt point copies")
           .labelNames("index")
           .build();
+  public static final Counter nrtPointStaleSkip =
+      Counter.builder()
+          .name("nrt_point_stale_skip_count")
+          .help(
+              "Number of nrt points skipped by replicas downloading from S3, because the S3 version"
+                  + " was not newer than the current or in progress version.")
+          .labelNames("index")
+          .build();
   public static final Summary nrtPointSize =
       Summary.builder()
           .name("nrt_point_copy_size")
@@ -136,6 +144,7 @@ public class NrtMetrics {
     registry.register(nrtPrimaryPointCount);
     registry.register(nrtPrimaryMergeTime);
     registry.register(nrtPointFailure);
+    registry.register(nrtPointStaleSkip);
     registry.register(nrtPointSize);
     registry.register(nrtPointTime);
     registry.register(nrtMergeFailure);
