@@ -134,8 +134,8 @@ Example server configuration
 
    * - requireIdField
      - bool
-     - If enabled, all indices must contain an _ID field to be started.
-     - false
+     - If enabled, all indices must contain an _ID field to be started. Set to false to allow starting indices that do not have an _ID field. Note: this defaulted to false in earlier versions. Existing indices without an _ID field will fail to start after upgrading unless this is set to false.
+     - true
 
    * - serviceName
      - str

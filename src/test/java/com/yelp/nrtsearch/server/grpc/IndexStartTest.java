@@ -935,6 +935,44 @@ public class IndexStartTest {
   }
 
   @Test
+  public void testNoIdDefaultConfig() throws IOException {
+    TestServer server =
+        TestServer.builder(folder)
+            .withAutoStartConfig(true, Mode.PRIMARY, 0, IndexDataLocationType.LOCAL)
+            .build();
+    server.createIndex("test_index");
+    server.registerFields(
+        "test_index",
+        List.of(Field.newBuilder().setName("field1").setType(FieldType.ATOM).build()));
+    assertFalse(server.isStarted("test_index"));
+    try {
+      server.startIndexV2(StartIndexV2Request.newBuilder().setIndexName("test_index").build());
+      fail();
+    } catch (StatusRuntimeException e) {
+      assertTrue(
+          e.getMessage().contains("Index test_index must have an _ID field defined to be started"));
+      assertTrue(e.getMessage().contains("set requireIdField: false"));
+    }
+  }
+
+  @Test
+  public void testWithIdDefaultConfig() throws IOException {
+    TestServer server =
+        TestServer.builder(folder)
+            .withAutoStartConfig(true, Mode.PRIMARY, 0, IndexDataLocationType.LOCAL)
+            .build();
+    server.createIndex("test_index");
+    server.registerFields(
+        "test_index",
+        List.of(
+            Field.newBuilder().setName("id").setType(FieldType._ID).setStoreDocValues(true).build(),
+            Field.newBuilder().setName("field1").setType(FieldType.ATOM).build()));
+    assertFalse(server.isStarted("test_index"));
+    server.startIndexV2(StartIndexV2Request.newBuilder().setIndexName("test_index").build());
+    assertTrue(server.isStarted("test_index"));
+  }
+
+  @Test
   public void testNoPrimaryConnection_getsLatestData() throws IOException {
     TestServer server =
         TestServer.builder(folder)

@@ -2,6 +2,11 @@
   "indexName": "test_index",
   "field": [
     {
+      "name": "id",
+      "type": "_ID",
+      "storeDocValues": true
+    },
+    {
       "name": "no_doc_values",
       "type": "ATOM",
       "storeDocValues": false

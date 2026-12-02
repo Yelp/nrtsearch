@@ -60,6 +60,7 @@ public class ExamplePluginTest extends ServerTestCase {
     AddDocumentRequest addDocumentRequest =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", MultiValuedField.newBuilder().addValue("1").build())
             .putFields(
                 "field1",
                 MultiValuedField.newBuilder().addValue("How to use Nrtsearch<br>").build())
@@ -67,6 +68,7 @@ public class ExamplePluginTest extends ServerTestCase {
     AddDocumentRequest addDocumentRequest2 =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", MultiValuedField.newBuilder().addValue("2").build())
             .putFields(
                 "field1",
                 MultiValuedField.newBuilder().addValue("<head>How to create plugin</head>").build())

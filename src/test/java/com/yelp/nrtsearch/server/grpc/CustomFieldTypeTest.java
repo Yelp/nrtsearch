@@ -116,11 +116,11 @@ public class CustomFieldTypeTest {
   public void testCustomFieldDef() throws Exception {
     LuceneServerGrpc.LuceneServerBlockingStub stub = server.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     stub.registerFields(
         TestResourceHelper.getFieldsFromResourceFile("/registerFieldsCustomType.json").toBuilder()
             .setIndexName(TEST_INDEX)
             .build());
+    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     TestDocumentHelper.addDocuments(
         server.getClient().getAsyncStub(),
         TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocsCustomType.csv"));
@@ -160,11 +160,11 @@ public class CustomFieldTypeTest {
   public void testNoTypeProperty() throws Exception {
     LuceneServerGrpc.LuceneServerBlockingStub stub = server.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     stub.registerFields(
         TestResourceHelper.getFieldsFromResourceFile("/registerFieldsCustomTypeInvalid.json")
             .toBuilder()
             .setIndexName(TEST_INDEX)
             .build());
+    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
   }
 }

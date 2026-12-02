@@ -72,6 +72,8 @@ public class LongFieldDefTest extends ServerTestCase {
           AddDocumentRequest.newBuilder()
               .setIndexName(indexName)
               .putAllFields(getFieldsMapForOneDocument(value))
+              .putFields(
+                  "id", AddDocumentRequest.MultiValuedField.newBuilder().addValue(value).build())
               .build());
     }
     return documentRequests;

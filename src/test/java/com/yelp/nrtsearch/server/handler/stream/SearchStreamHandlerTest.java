@@ -115,6 +115,7 @@ public class SearchStreamHandlerTest extends ServerTestCase {
     for (int i = firstId; i <= lastId; i++) {
       AddDocumentRequest.Builder doc = AddDocumentRequest.newBuilder().setIndexName(name);
       if (FACET_INDEX.equals(name)) {
+        doc.putFields("id", MultiValuedField.newBuilder().addValue(String.valueOf(i)).build());
         doc.putFields(
             FACET_FIELD,
             MultiValuedField.newBuilder().addValue(i % 2 == 0 ? "even" : "odd").build());

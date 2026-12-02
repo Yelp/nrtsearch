@@ -30,6 +30,7 @@ import com.yelp.nrtsearch.server.grpc.MatchAllQuery;
 import com.yelp.nrtsearch.server.grpc.Query;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.SearchResponse;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -40,6 +41,7 @@ import org.apache.lucene.index.NoMergePolicy;
 import org.junit.Test;
 
 public class FilteredSSDVFacetCountsTest extends ServerTestCase {
+
   private static final String MULTI_SEGMENT_INDEX = "test_index_multi";
 
   @Override
@@ -65,6 +67,7 @@ public class FilteredSSDVFacetCountsTest extends ServerTestCase {
     AddDocumentRequest doc1 =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "sorted_doc_values_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder()
@@ -78,6 +81,7 @@ public class FilteredSSDVFacetCountsTest extends ServerTestCase {
     AddDocumentRequest doc2 =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "sorted_doc_values_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("M2").build())
@@ -88,6 +92,7 @@ public class FilteredSSDVFacetCountsTest extends ServerTestCase {
     AddDocumentRequest doc3 =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "sorted_doc_values_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder()

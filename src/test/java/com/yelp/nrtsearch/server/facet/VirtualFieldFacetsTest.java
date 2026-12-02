@@ -29,6 +29,7 @@ import com.yelp.nrtsearch.server.grpc.Script;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.SearchResponse;
 import com.yelp.nrtsearch.server.grpc.VirtualField;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -44,6 +45,7 @@ public class VirtualFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "int_number_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("10").build())
@@ -54,6 +56,7 @@ public class VirtualFieldFacetsTest extends ServerTestCase {
     documentRequests.add(
         AddDocumentRequest.newBuilder()
             .setIndexName(indexName)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 "int_number_facet_field",
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue("20").build())

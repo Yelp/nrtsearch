@@ -90,11 +90,12 @@ public class ScoreScriptTest {
   private void setupIndex(String registerFieldsFile, String addDocsFile) throws Exception {
     LuceneServerGrpc.LuceneServerBlockingStub stub = server.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     stub.registerFields(
         TestResourceHelper.getFieldsFromResourceFile("/" + registerFieldsFile).toBuilder()
             .setIndexName(TEST_INDEX)
             .build());
+    // Start after registering fields, so the index has an _ID field
+    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     TestDocumentHelper.addDocuments(
         server.getClient().getAsyncStub(),
         TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/" + addDocsFile));

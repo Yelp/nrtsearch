@@ -298,10 +298,12 @@ public class MergeBehaviorTests {
         server.getClient().getAsyncStub(),
         TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"));
     server.refresh(TEST_INDEX);
-    // add 2 more docs in a different segment
+    // add 2 more docs in a different segment, shifting the ids so they do not replace the
+    // existing documents
     TestDocumentHelper.addDocuments(
         server.getClient().getAsyncStub(),
-        TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"));
+        TestDocumentHelper.withIdOffset(
+            TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"), "doc_id", 2));
     server.refresh(TEST_INDEX);
   }
 

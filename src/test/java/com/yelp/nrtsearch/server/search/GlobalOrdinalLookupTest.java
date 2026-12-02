@@ -29,6 +29,7 @@ import com.yelp.nrtsearch.server.grpc.AddDocumentRequest;
 import com.yelp.nrtsearch.server.grpc.FieldDefRequest;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.ShardState;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +48,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 public class GlobalOrdinalLookupTest extends ServerTestCase {
+
   private static final String VALUE_FIELD = "value";
   private static final String VALUE_MULTI_FIELD = "value_multi";
 
@@ -231,6 +233,7 @@ public class GlobalOrdinalLookupTest extends ServerTestCase {
     AddDocumentRequest request =
         AddDocumentRequest.newBuilder()
             .setIndexName(DEFAULT_TEST_INDEX)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 VALUE_FIELD,
                 AddDocumentRequest.MultiValuedField.newBuilder().addValue(value).build())

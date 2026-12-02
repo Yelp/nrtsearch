@@ -3,7 +3,7 @@
   "field": [
     {
       "name": "review_id",
-      "type": "ATOM",
+      "type": "_ID",
       "search": true,
       "store": true,
       "storeDocValues": true
