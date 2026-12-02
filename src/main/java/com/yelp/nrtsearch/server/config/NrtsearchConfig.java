@@ -120,6 +120,7 @@ public class NrtsearchConfig {
   private final boolean s3ReplicaRefreshDownload;
   private final boolean s3RefreshNotifyAfterUpload;
   private final IsolatedReplicaConfig isolatedReplicaConfig;
+  private final SecurityConfig securityConfig;
 
   @Inject
   public NrtsearchConfig(InputStream yamlStream) {
@@ -206,6 +207,7 @@ public class NrtsearchConfig {
     s3ReplicaRefreshDownload = configReader.getBoolean("s3ReplicaRefreshDownload", false);
     s3RefreshNotifyAfterUpload = configReader.getBoolean("s3RefreshNotifyAfterUpload", false);
     isolatedReplicaConfig = IsolatedReplicaConfig.fromConfig(configReader);
+    securityConfig = SecurityConfig.fromConfig(configReader);
 
     List<String> indicesWithOverrides = configReader.getKeysOrEmpty("indexLiveSettingsOverrides");
     Map<String, IndexLiveSettings> liveSettingsMap = new HashMap<>();
@@ -439,6 +441,10 @@ public class NrtsearchConfig {
 
   public IsolatedReplicaConfig getIsolatedReplicaConfig() {
     return isolatedReplicaConfig;
+  }
+
+  public SecurityConfig getSecurityConfig() {
+    return securityConfig;
   }
 
   /**
