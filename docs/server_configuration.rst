@@ -227,6 +227,11 @@ Example server configuration
      - Controls how MMapDirectory groups memory-mapped files into arenas. ``SEGMENT`` groups all files for a segment together, ``SEGMENT_EXCEPT_SI`` excludes segment info files from grouping, ``NONE`` uses no grouping.
      - ``SEGMENT``
 
+   * - mmapReadAdvice
+     - enum
+     - Controls the read advice (``madvise``) applied to memory-mapped index files. ``NONE`` applies no advice, so the OS reads ahead around each page fault. ``BY_CONTEXT`` applies the advice requested by Lucene for each file, such as random access for vector data, which limits reads to the pages that are needed. ``NONE`` is the Lucene ``MMapDirectory`` default in current Lucene versions. Earlier Lucene 10 versions, such as 10.1, always applied the requested advice, which is equivalent to ``BY_CONTEXT``. ``BY_CONTEXT`` is needed for ``pageCache`` ``EVICT`` rules to be effective.
+     - ``NONE``
+
    * - indexLiveSettingsOverrides
      - map
      - A map of index names to ``IndexLiveSettings`` JSON objects. These overrides are applied when an index is started, allowing per-index tuning of live settings without changing the stored index state.
@@ -602,7 +607,49 @@ Example server configuration
      - Maximum number of un-acked chunks the primary is allowed to have in flight. The primary pauses sending when this limit is reached and resumes upon receiving an ack. Only used when ``ackedCopy`` is true.
      - 2000
 
-.. list-table:: `Index Data Preload Configuration <https://github.com/Yelp/nrtsearch/blob/main/src/main/java/com/yelp/nrtsearch/server/config/IndexPreloadConfig.java>`_ (``preload.*``)
+.. list-table:: `Page Cache Policy Configuration <https://github.com/Yelp/nrtsearch/blob/main/src/main/java/com/yelp/nrtsearch/server/config/PageCachePolicyConfig.java>`_ (``pageCache.*``)
+   :widths: 25 10 50 25
+   :header-rows: 1
+
+   * - Property
+     - Type
+     - Description
+     - Default
+
+   * - rules
+     - list
+     - Ordered list of rules for all indices. Each rule has ``files``, a list of globs, and ``action``, one of ``PRELOAD``, ``EVICT``, or ``DEFAULT``. The first rule with a glob matching an index file sets its action, and files that match no rule use ``DEFAULT``. ``PRELOAD`` files are loaded into the OS page cache when opened with an MMapDirectory. Files opened to be read once, such as to read their header and footer when checking file metadata for replication, are not preloaded. ``EVICT`` files are dropped from the OS page cache on replicas, after they are copied and before they are opened, and on replica startup. They are still read on demand. ``EVICT`` is only supported on 64-bit Linux. It should be used with ``mmapReadAdvice: BY_CONTEXT``, otherwise OS readahead reads much of the evicted data back into the page cache, and a warning is logged.
+     - []
+
+   * - indices.<index>.rules
+     - list
+     - Ordered list of rules for one index, in the same format as ``rules``. These are checked before the global rules. To stop the global rules from applying to an index, end its rules with a catch all rule, such as ``files: ["*"]`` with action ``DEFAULT``.
+     - []
+
+Rule globs are matched against segment file names with the segment name prefix removed. For example, ``_0_Lucene104_0.tip`` is matched as ``_Lucene104_0.tip``, and ``_0.fdt`` as ``.fdt``. Other files, such as ``segments_N``, are matched by their full name. A glob like ``*.tip`` matches files by extension.
+
+For segments that use compound files, rules are matched against the sub-file names in the compound file, which use the same stripped form, and actions apply to the byte ranges of each sub-file. The compound data file (``.cfs``) is not matched by its own name, so a glob such as ``*.cfs`` never matches, and logs a warning. Use the sub-file globs, or ``*`` for all sub-files. The OS drops data in whole cached blocks, so at each edge of an evicted range, data in a block shared with a neighboring file or sub-file may stay cached. This is usually a single page, but can be more on kernels that cache files in large folios. ``EVICT`` ranges are dropped, and ``PRELOAD`` ranges are read into the OS page cache on startup and, on replicas, after files are copied. On primary and standalone nodes, compound files written after startup are not preloaded again, since they were just written and are already in the page cache. Like other preloading, this only applies to an MMapDirectory. Unlike preloading a whole file, this does not map the data into memory, so the first access to each page has a minor page fault. On replicas, ranges are evicted after preloading, since readahead while preloading may load neighboring ranges. Compound files in the taxonomy directory are still preloaded as whole files.
+
+Before dropping a range, its dirty pages are written back, since only clean pages can be dropped. This time is reported in the ``nrt_page_cache_sync_time_ms`` metric, separately from ``nrt_page_cache_drop_time_ms``. Both have a ``trigger`` label of ``nrt_point``, ``merge_precopy``, or ``startup``. The time metrics are reported for each batch of files, such as the files copied for one nrt point. The ``nrt_page_cache_evict_range_bytes`` metric counts the bytes in the ranges that were dropped, including pages that were not resident, and ``nrt_page_cache_eviction_failure_count`` counts failed files. Compound file preloading is reported in the ``nrt_page_cache_preload_time_ms``, ``nrt_page_cache_preloaded_bytes``, and ``nrt_page_cache_preload_failure_count`` metrics, with the same labels. Each time eviction or compound file preloading runs, a log line reports the files, bytes, and time taken.
+
+The full precision vectors of quantized vector fields are only read for rescoring and merging, and can be dropped with:
+
+.. code-block:: yaml
+
+  mmapReadAdvice: BY_CONTEXT
+  pageCache:
+    rules:
+      - files: ["*QuantizedVectorsFormat_*.vec"]
+        action: EVICT
+      - files: ["*.tip", "*.tmd"]
+        action: PRELOAD
+    indices:
+      small_hot_index:
+        rules:
+          - files: ["*"]
+            action: PRELOAD
+
+.. list-table:: `Index Data Preload Configuration (deprecated) <https://github.com/Yelp/nrtsearch/blob/main/src/main/java/com/yelp/nrtsearch/server/config/IndexPreloadConfig.java>`_ (``preload.*``)
    :widths: 25 10 50 25
    :header-rows: 1
 
@@ -613,12 +660,12 @@ Example server configuration
 
    * - enabled
      - bool
-     - If opening index files with an MMapDirectory should preload the data into the OS page cache
+     - If opening index files with an MMapDirectory should preload the data into the OS page cache. Files opened to be read once, such as to check file metadata for replication, are not preloaded. Deprecated, use ``pageCache`` rules instead. When ``pageCache`` is not set, this config is converted to an equivalent ``PRELOAD`` rule. Unlike ``pageCache`` rules, the converted rule matches compound files (``.cfs``) as whole files, as before. Setting both is an error.
      - false
 
    * - extensions
      - list
-     - List of index file extensions to preload. Including '*' will preload all files.
+     - List of index file extensions to preload. Including '*' will preload all files. The extension ``ext`` is equivalent to the ``pageCache`` glob ``*.ext``.
      - ['*']
 
 .. list-table:: `S3 Remote Storage Configuration <https://github.com/Yelp/nrtsearch/blob/master/src/main/java/com/yelp/nrtsearch/server/remote/s3/S3Util.java>`_ (``remoteConfig.s3.*``)

@@ -23,9 +23,23 @@ import com.yelp.nrtsearch.server.grpc.FilesMetadata;
 import java.io.IOException;
 import java.util.Map;
 import org.apache.lucene.replicator.nrt.FileMetaData;
+import org.apache.lucene.store.DataAccessHint;
+import org.apache.lucene.store.MMapDirectory;
+import org.apache.lucene.store.ReadAdvice;
+import org.apache.lucene.store.ReadOnceHint;
 import org.junit.Test;
 
 public class NrtUtilsTest {
+
+  @Test
+  public void testReadHeaderFooterContext() {
+    // read once, so the file is not preloaded, and random access, so the OS does not read ahead
+    // past the header into data that may have been evicted
+    assertThat(NrtUtils.READ_HEADER_FOOTER_CONTEXT.hints())
+        .containsExactlyInAnyOrder(ReadOnceHint.INSTANCE, DataAccessHint.RANDOM);
+    assertThat(MMapDirectory.ADVISE_BY_CONTEXT.apply("_0.vec", NrtUtils.READ_HEADER_FOOTER_CONTEXT))
+        .contains(ReadAdvice.RANDOM);
+  }
 
   @Test
   public void testReadFilesMetaDataEmpty() throws IOException {
