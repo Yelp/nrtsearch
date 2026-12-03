@@ -79,11 +79,11 @@ public class SearchResponseCollectorTest {
   @Test
   public void testRetrievalWallTime() {
     SearchResponseCollector.updateRetrievalWallTime("wall_index", false, 5.0);
-    assertTrue(stageDataPoint("wall_index", "retrieval_wall").isEmpty());
+    assertTrue(stageDataPoint("wall_index", "multi_retriever_recall_wall").isEmpty());
 
     SearchResponseCollector.updateRetrievalWallTime("wall_index", true, 12.5);
     SummarySnapshot.SummaryDataPointSnapshot dp =
-        stageDataPoint("wall_index", "retrieval_wall").orElseThrow();
+        stageDataPoint("wall_index", "multi_retriever_recall_wall").orElseThrow();
     assertEquals(1, dp.getCount());
     assertEquals(12.5, dp.getSum(), 0.0);
   }

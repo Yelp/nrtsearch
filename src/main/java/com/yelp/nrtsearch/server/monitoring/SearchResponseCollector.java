@@ -135,7 +135,7 @@ public class SearchResponseCollector implements MultiCollector {
    */
   public static void updateRetrievalWallTime(String index, boolean verbose, double wallTimeMs) {
     if (verbose) {
-      searchStageLatencyMs.labelValues(index, "retrieval_wall").observe(wallTimeMs);
+      searchStageLatencyMs.labelValues(index, "multi_retriever_recall_wall").observe(wallTimeMs);
     }
   }
 

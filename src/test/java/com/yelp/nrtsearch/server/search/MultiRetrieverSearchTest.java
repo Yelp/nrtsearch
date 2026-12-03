@@ -959,7 +959,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
         .filter(
             dp ->
                 DEFAULT_TEST_INDEX.equals(dp.getLabels().get("index"))
-                    && "retrieval_wall".equals(dp.getLabels().get("stage")))
+                    && "multi_retriever_recall_wall".equals(dp.getLabels().get("stage")))
         .findFirst()
         .map(dp -> new WallStats(dp.getCount(), dp.getSum()))
         .orElse(new WallStats(0, 0));
