@@ -20,6 +20,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import com.google.protobuf.BoolValue;
 import com.yelp.nrtsearch.server.ServerTestCase;
 import com.yelp.nrtsearch.server.grpc.AddDocumentRequest;
 import com.yelp.nrtsearch.server.grpc.AddDocumentRequest.MultiValuedField;
@@ -29,9 +30,12 @@ import com.yelp.nrtsearch.server.grpc.BooleanQuery;
 import com.yelp.nrtsearch.server.grpc.Collector;
 import com.yelp.nrtsearch.server.grpc.Facet;
 import com.yelp.nrtsearch.server.grpc.FieldDefRequest;
+import com.yelp.nrtsearch.server.grpc.FunctionFilterQuery;
 import com.yelp.nrtsearch.server.grpc.FunctionScoreQuery;
+import com.yelp.nrtsearch.server.grpc.IndexLiveSettings;
 import com.yelp.nrtsearch.server.grpc.KnnQuery;
 import com.yelp.nrtsearch.server.grpc.KnnRetriever;
+import com.yelp.nrtsearch.server.grpc.LiveSettingsV2Request;
 import com.yelp.nrtsearch.server.grpc.MatchQuery;
 import com.yelp.nrtsearch.server.grpc.MultiRetrieverRequest;
 import com.yelp.nrtsearch.server.grpc.ProfileResult;
@@ -53,12 +57,22 @@ import com.yelp.nrtsearch.server.grpc.TotalHits;
 import com.yelp.nrtsearch.server.grpc.VirtualField;
 import com.yelp.nrtsearch.server.grpc.WeightedRrfBlender;
 import com.yelp.nrtsearch.server.grpc.WeightedScoreOrderBlender;
+import com.yelp.nrtsearch.server.monitoring.SearchResponseCollector;
+import com.yelp.nrtsearch.server.plugins.Plugin;
+import com.yelp.nrtsearch.server.plugins.ScriptPlugin;
+import com.yelp.nrtsearch.server.script.ScoreScript;
+import com.yelp.nrtsearch.server.script.ScriptContext;
+import com.yelp.nrtsearch.server.script.ScriptEngine;
+import com.yelp.nrtsearch.server.script.ScriptFactoryContext;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.search.DoubleValues;
 import org.junit.Test;
 
 public class MultiRetrieverSearchTest extends ServerTestCase {
@@ -69,6 +83,64 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
 
   /** Above any single-retriever RRF score (max 1/61) and below any two-retriever score. */
   private static final float RRF_TWO_RETRIEVER_MIN_SCORE = 0.02f;
+
+  private static final long KNN_FILTER_SLEEP_MS = 100;
+
+  @Override
+  protected List<Plugin> getPlugins(com.yelp.nrtsearch.server.config.NrtsearchConfig config) {
+    return Collections.singletonList(new SlowFilterPlugin());
+  }
+
+  /** Provides a filter script that sleeps once per segment, to slow down a kNN rewrite. */
+  static class SlowFilterPlugin extends Plugin implements ScriptPlugin {
+    @Override
+    public Iterable<ScriptEngine> getScriptEngines(List<ScriptContext<?>> contexts) {
+      return Collections.singletonList(new SlowFilterEngine());
+    }
+  }
+
+  static class SlowFilterEngine implements ScriptEngine {
+    @Override
+    public String getLang() {
+      return "slow_filter";
+    }
+
+    @Override
+    public <T> T compile(String source, ScriptContext<T> context) {
+      ScoreScript.Factory factory = SlowFilterFactory::new;
+      return context.factoryClazz.cast(factory);
+    }
+  }
+
+  static class SlowFilterFactory extends ScoreScript.SegmentFactory {
+    private final ScriptFactoryContext factoryContext;
+
+    SlowFilterFactory(ScriptFactoryContext factoryContext) {
+      super(factoryContext);
+      this.factoryContext = factoryContext;
+    }
+
+    @Override
+    public boolean needs_score() {
+      return false;
+    }
+
+    @Override
+    public DoubleValues newInstance(LeafReaderContext ctx, DoubleValues scores) {
+      try {
+        Thread.sleep(KNN_FILTER_SLEEP_MS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new RuntimeException(e);
+      }
+      return new ScoreScript(factoryContext, ctx, scores) {
+        @Override
+        public double execute() {
+          return 1.0;
+        }
+      };
+    }
+  }
 
   @Override
   public FieldDefRequest getIndexDef(String name) throws IOException {
@@ -878,6 +950,131 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
 
     assertTrue(diag.getBlenderTimeMs() >= 0);
     assertTrue(response.getDiagnostics().getFirstPassSearchTimeMs() >= 0);
+  }
+
+  /** Count and sum of the retrieval wall time metric of the test index. */
+  private record WallStats(long count, double sum) {}
+
+  private static WallStats retrievalWallStats() {
+    return SearchResponseCollector.searchStageLatencyMs.collect().getDataPoints().stream()
+        .filter(
+            dp ->
+                DEFAULT_TEST_INDEX.equals(dp.getLabels().get("index"))
+                    && "multi_retriever_recall_wall".equals(dp.getLabels().get("stage")))
+        .findFirst()
+        .map(dp -> new WallStats(dp.getCount(), dp.getSum()))
+        .orElse(new WallStats(0, 0));
+  }
+
+  private void setVerboseMetrics(boolean verbose) {
+    getGrpcServer()
+        .getBlockingStub()
+        .liveSettingsV2(
+            LiveSettingsV2Request.newBuilder()
+                .setIndexName(DEFAULT_TEST_INDEX)
+                .setLiveSettings(
+                    IndexLiveSettings.newBuilder()
+                        .setVerboseMetrics(BoolValue.newBuilder().setValue(verbose).build())
+                        .build())
+                .build());
+  }
+
+  private SearchRequest rrfRequest(Retriever... retrievers) {
+    MultiRetrieverRequest.Builder multiRetriever = MultiRetrieverRequest.newBuilder();
+    for (Retriever retriever : retrievers) {
+      multiRetriever.addRetrievers(retriever);
+    }
+    return baseRequest()
+        .setMultiRetriever(
+            multiRetriever
+                .setBlender(
+                    Blender.newBuilder()
+                        .setWeightedRrf(WeightedRrfBlender.newBuilder().setRankConstant(60))
+                        .build())
+                .build())
+        .build();
+  }
+
+  private Retriever slowKnnRetriever() {
+    KnnRetriever knnRetriever = knnRetriever(5).getKnnRetriever();
+    return knnRetriever(5).toBuilder()
+        .setKnnRetriever(
+            knnRetriever.toBuilder()
+                .setKnnQuery(
+                    knnRetriever.getKnnQuery().toBuilder()
+                        .setFilter(
+                            Query.newBuilder()
+                                .setFunctionFilterQuery(
+                                    FunctionFilterQuery.newBuilder()
+                                        .setScript(
+                                            Script.newBuilder()
+                                                .setLang("slow_filter")
+                                                .setSource("sleep")))
+                                .build())))
+        .build();
+  }
+
+  @Test
+  public void testRetrievalWallTimeMetric() {
+    setVerboseMetrics(true);
+    try {
+      WallStats before = retrievalWallStats();
+      getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10), knnRetriever(5)));
+      WallStats after = retrievalWallStats();
+      assertEquals(before.count() + 1, after.count());
+      assertTrue(after.sum() > before.sum());
+    } finally {
+      setVerboseMetrics(false);
+    }
+  }
+
+  @Test
+  public void testRetrievalWallTimeMetricWithoutKnn() {
+    setVerboseMetrics(true);
+    try {
+      WallStats before = retrievalWallStats();
+      getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10)));
+      WallStats after = retrievalWallStats();
+      // With no kNN rewrite, the clock starts when the collection task is submitted
+      assertEquals(before.count() + 1, after.count());
+      assertTrue(after.sum() > before.sum());
+    } finally {
+      setVerboseMetrics(false);
+    }
+  }
+
+  @Test
+  public void testRetrievalWallTimeMetricIncludesKnnRewrite() {
+    setVerboseMetrics(true);
+    try {
+      WallStats before = retrievalWallStats();
+      SearchResponse response =
+          getGrpcServer()
+              .getBlockingStub()
+              .search(rrfRequest(textRetriever(10), slowKnnRetriever()));
+      WallStats after = retrievalWallStats();
+      // The sleep happens in the kNN rewrite, not in the later collection, so the wall time only
+      // covers it if the clock starts when the rewrite is submitted
+      assertTrue(
+          response
+                  .getDiagnostics()
+                  .getMultiRetrieverDiagnostics()
+                  .getRetrieverDiagnosticsOrThrow("knn")
+                  .getVectorDiagnostics()
+                  .getSearchTimeMs()
+              >= KNN_FILTER_SLEEP_MS);
+      assertEquals(before.count() + 1, after.count());
+      assertTrue(after.sum() - before.sum() >= KNN_FILTER_SLEEP_MS);
+    } finally {
+      setVerboseMetrics(false);
+    }
+  }
+
+  @Test
+  public void testRetrievalWallTimeMetricNotRecordedWithoutVerboseMetrics() {
+    WallStats before = retrievalWallStats();
+    getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10), knnRetriever(5)));
+    assertEquals(before.count(), retrievalWallStats().count());
   }
 
   @Test

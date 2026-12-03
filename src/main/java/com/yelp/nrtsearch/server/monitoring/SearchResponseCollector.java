@@ -66,7 +66,7 @@ public class SearchResponseCollector implements MultiCollector {
           .build();
 
   @VisibleForTesting
-  static final Summary searchStageLatencyMs =
+  public static final Summary searchStageLatencyMs =
       Summary.builder()
           .name("nrt_search_stage_latency_ms")
           .help("Latency of various search operations (ms)")
@@ -125,6 +125,17 @@ public class SearchResponseCollector implements MultiCollector {
             .labelValues(index, "rescorer:" + entry.getKey())
             .observe(entry.getValue());
       }
+    }
+  }
+
+  /**
+   * Record the wall time of the retrieval of a multi-retriever request: from the first retriever
+   * task being submitted until the last retriever finished. It is not part of the response, so it
+   * is recorded when the retrieval completes. Only recorded when verbose metrics are enabled.
+   */
+  public static void updateRetrievalWallTime(String index, boolean verbose, double wallTimeMs) {
+    if (verbose) {
+      searchStageLatencyMs.labelValues(index, "multi_retriever_recall_wall").observe(wallTimeMs);
     }
   }
 

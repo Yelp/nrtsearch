@@ -33,6 +33,7 @@ import com.yelp.nrtsearch.server.grpc.TotalHits;
 import com.yelp.nrtsearch.server.handler.SearchHandler;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.ShardState;
+import com.yelp.nrtsearch.server.monitoring.SearchResponseCollector;
 import com.yelp.nrtsearch.server.search.collectors.CollectorCreatorContext;
 import com.yelp.nrtsearch.server.search.collectors.DocCollector;
 import com.yelp.nrtsearch.server.search.multiretriever.MultiRetrieverContext;
@@ -45,6 +46,7 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -214,7 +216,13 @@ public class MultiRetrieverSearch {
         double searchTimeMs,
         double rescoreTimeMs,
         boolean hadTimeout,
-        boolean terminatedEarly) {}
+        boolean terminatedEarly,
+        long finishNanos) {}
+
+    // KNN rewrites were submitted while building the context and already started the clock. For
+    // other requests the collection tasks submitted below are the first retriever tasks.
+    long retrievalStartNanos =
+        multiRetrieverContext.getRetrievalStartNanos().orElseGet(System::nanoTime);
 
     LinkedHashMap<String, Future<RetrieverResult>> retrieverFutures = new LinkedHashMap<>();
     for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
@@ -244,7 +252,8 @@ public class MultiRetrieverSearch {
                     searchTimeMs,
                     rescoreTimeMs,
                     docCollector.hadTimeout(),
-                    docCollector.terminatedEarly());
+                    docCollector.terminatedEarly(),
+                    System.nanoTime());
               }));
     }
 
@@ -260,11 +269,15 @@ public class MultiRetrieverSearch {
     LinkedHashMap<String, RetrieverResult> retrieverResults = new LinkedHashMap<>();
     boolean anyRetrieverHadTimeout = false;
     boolean anyRetrieverTerminatedEarly = false;
+    long retrievalWallNanos = 0;
     for (Map.Entry<String, Future<RetrieverResult>> entry : retrieverFutures.entrySet()) {
       String name = entry.getKey();
       try {
         RetrieverResult result = entry.getValue().get();
         retrieverResults.put(name, result);
+        // The wall time ends when the last retriever finished, whatever order it is awaited in
+        retrievalWallNanos =
+            Math.max(retrievalWallNanos, result.finishNanos() - retrievalStartNanos);
         anyRetrieverHadTimeout |= result.hadTimeout();
         anyRetrieverTerminatedEarly |= result.terminatedEarly();
       } catch (ExecutionException e) {
@@ -272,6 +285,11 @@ public class MultiRetrieverSearch {
         throw new RuntimeException("Retriever '" + name + "' failed: " + cause.getMessage(), cause);
       }
     }
+
+    SearchResponseCollector.updateRetrievalWallTime(
+        searchContext.getIndexState().getName(),
+        searchContext.getIndexState().getVerboseMetrics(),
+        retrievalWallNanos / 1_000_000.0);
 
     DeadlineUtils.checkDeadline(handlerName + ": post retriever recall", diagnostics, "SEARCH");
 
@@ -407,8 +425,14 @@ public class MultiRetrieverSearch {
     // Submit all KNN rewrites upfront so they run in parallel while text retrievers are processed
     IndexSearcher searcher = searcherAndTaxonomy.searcher();
     Map<String, Future<KnnUtils.KnnResolveResult>> knnFutures = new HashMap<>();
+    // The retrieval clock starts when the first retriever task is submitted, which is here if there
+    // is a KNN retriever. Otherwise the first collection task starts it in executeMultiRetriever.
+    OptionalLong retrievalStartNanos = OptionalLong.empty();
     for (Retriever retriever : searchRequest.getMultiRetriever().getRetrieversList()) {
       if (retriever.getRetrieverTypeCase() == Retriever.RetrieverTypeCase.KNNRETRIEVER) {
+        if (retrievalStartNanos.isEmpty()) {
+          retrievalStartNanos = OptionalLong.of(System.nanoTime());
+        }
         KnnQuery knnQuery = retriever.getKnnRetriever().getKnnQuery();
         knnFutures.put(
             retriever.getName(),
@@ -518,6 +542,7 @@ public class MultiRetrieverSearch {
     BlenderOperation blenderOperation =
         BlenderCreator.getInstance().getBlenderOperation(blenderProto);
     multiRetrieverContextBuilder.blenderOperation(blenderOperation).blender(blenderProto);
+    retrievalStartNanos.ifPresent(multiRetrieverContextBuilder::retrievalStartNanos);
     MultiRetrieverContext multiRetrieverContext = multiRetrieverContextBuilder.build();
     diagnostics.setMultiRetrieverDiagnostics(multiRetrieverDiagnostics);
     if (doProfile) {
