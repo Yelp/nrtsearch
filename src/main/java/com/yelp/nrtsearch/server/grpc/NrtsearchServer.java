@@ -30,6 +30,8 @@ import com.yelp.nrtsearch.server.concurrent.ExecutorFactory;
 import com.yelp.nrtsearch.server.concurrent.LoggingUncaughtExceptionHandler;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.config.QueryCacheConfig;
+import com.yelp.nrtsearch.server.config.SecurityConfig;
+import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.server.custom.request.CustomRequestProcessor;
 import com.yelp.nrtsearch.server.field.FieldDefCreator;
 import com.yelp.nrtsearch.server.handler.AddDocumentHandler;
@@ -100,6 +102,7 @@ import com.yelp.nrtsearch.server.monitoring.S3DownloadStreamWrapper;
 import com.yelp.nrtsearch.server.monitoring.SearchResponseCollector;
 import com.yelp.nrtsearch.server.monitoring.ThreadPoolCollector;
 import com.yelp.nrtsearch.server.monitoring.ThreadPoolCollector.RejectionCounterWrapper;
+import com.yelp.nrtsearch.server.monitoring.TlsMetrics;
 import com.yelp.nrtsearch.server.monitoring.WarmingMetrics;
 import com.yelp.nrtsearch.server.plugins.IngestionPlugin;
 import com.yelp.nrtsearch.server.plugins.Plugin;
@@ -112,12 +115,17 @@ import com.yelp.nrtsearch.server.search.FetchTaskCreator;
 import com.yelp.nrtsearch.server.search.cache.NrtQueryCache;
 import com.yelp.nrtsearch.server.search.collectors.CollectorCreator;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderCreator;
+import com.yelp.nrtsearch.server.security.CredentialSource;
+import com.yelp.nrtsearch.server.security.CredentialSource.Port;
+import com.yelp.nrtsearch.server.security.FileCredentialSource;
 import com.yelp.nrtsearch.server.similarity.SimilarityCreator;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.tools.cli.VersionProvider;
+import io.grpc.Grpc;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.ServerInterceptors;
+import io.grpc.TlsServerCredentials;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.ProtoReflectionService;
 import io.grpc.protobuf.services.ProtoReflectionServiceV1;
@@ -126,6 +134,7 @@ import io.prometheus.metrics.instrumentation.jvm.JvmMetrics;
 import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.io.File;
 import java.io.IOException;
+import java.security.GeneralSecurityException;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -147,6 +156,7 @@ public class NrtsearchServer {
   private Server server;
   private Server replicationServer;
   private LuceneServerImpl serverImpl;
+  private CredentialSource credentialSource;
   private final NrtsearchConfig configuration;
 
   @Inject
@@ -167,6 +177,7 @@ public class NrtsearchServer {
   public void start() throws IOException {
     long startNs = System.nanoTime();
     List<Plugin> plugins = pluginsService.loadPlugins();
+    credentialSource = createCredentialSource(configuration.getSecurityConfig());
 
     serverImpl =
         new LuceneServerImpl(
@@ -217,7 +228,7 @@ public class NrtsearchServer {
     /* The port on which the server should run */
     GrpcServerExecutorSupplier executorSupplier = new GrpcServerExecutorSupplier(executorFactory);
     server =
-        ServerBuilder.forPort(configuration.getPort())
+        clientServerBuilder()
             // The last interceptor is invoked first
             .addService(
                 ServerInterceptors.intercept(
@@ -246,7 +257,46 @@ public class NrtsearchServer {
     if (replicationServer != null) {
       replicationServer.shutdown();
     }
+    if (credentialSource != null) {
+      credentialSource.close();
+    }
     pluginsService.shutdown();
+  }
+
+  /**
+   * @return source for the client port's TLS, or null if it is plaintext, so plaintext servers run
+   *     none of this code
+   */
+  static CredentialSource createCredentialSource(SecurityConfig config) throws IOException {
+    // TODO: remove when the replication port supports TLS, so the setting isn't silently ignored.
+    if (config.replicationTls().isPresent()) {
+      throw new IllegalArgumentException("security.replicationTls is not supported yet");
+    }
+    if (config.tls().isEmpty()) {
+      return null;
+    }
+    if (!"file".equals(config.credentialSource())) {
+      throw new IllegalArgumentException("Unknown credentialSource: " + config.credentialSource());
+    }
+    try {
+      return new FileCredentialSource(config);
+    } catch (GeneralSecurityException e) {
+      throw new IOException("Invalid TLS certificate or key", e);
+    }
+  }
+
+  /** Plaintext keeps the original builder; TLS only changes how the builder is created. */
+  private ServerBuilder<?> clientServerBuilder() {
+    Optional<TlsConfig> tls = configuration.getSecurityConfig().tls();
+    if (tls.isEmpty()) {
+      return ServerBuilder.forPort(configuration.getPort());
+    }
+    TlsServerCredentials.Builder credentials =
+        TlsServerCredentials.newBuilder()
+            .keyManager(credentialSource.keyManager(Port.CLIENT))
+            .clientAuth(tls.get().clientAuth());
+    credentialSource.trustManager(Port.CLIENT).ifPresent(credentials::trustManager);
+    return Grpc.newServerBuilderForPort(configuration.getPort(), credentials.build());
   }
 
   /** Await termination on the main thread since the grpc library uses daemon threads. */
@@ -273,6 +323,9 @@ public class NrtsearchServer {
     prometheusRegistry.register(RejectionCounterWrapper.rejectionCounter);
     // register bootstrap metrics
     BootstrapMetrics.register(prometheusRegistry);
+    if (configuration.getSecurityConfig().tls().isPresent()) {
+      TlsMetrics.register(prometheusRegistry, credentialSource, List.of(Port.CLIENT));
+    }
     // register nrt metrics
     NrtMetrics.register(prometheusRegistry);
     // register index metrics
