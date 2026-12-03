@@ -62,7 +62,7 @@ public class SecurityConfigTest {
         getConfig(
             "security:",
             "  credentialSource: custom",
-            "  reloadIntervalSeconds: 10",
+            "  reloadIntervalSeconds: 120",
             "  tls:",
             "    certFile: c.crt",
             "    keyFile: c.key",
@@ -77,7 +77,7 @@ public class SecurityConfigTest {
             "    callersFile: callers.yaml",
             "    unauthenticatedMethods: [status]");
     assertEquals("custom", config.credentialSource());
-    assertEquals(10, config.reloadIntervalSeconds());
+    assertEquals(120, config.reloadIntervalSeconds());
     assertEquals(
         new TlsConfig("c.crt", "c.key", "ca.crt", ClientAuth.OPTIONAL), config.tls().get());
     assertEquals(
@@ -182,6 +182,6 @@ public class SecurityConfigTest {
 
   @Test
   public void testInvalidReloadInterval() {
-    assertInvalid("reloadIntervalSeconds", "security:", "  reloadIntervalSeconds: 0");
+    assertInvalid("reloadIntervalSeconds", "security:", "  reloadIntervalSeconds: 59");
   }
 }
