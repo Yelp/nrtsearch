@@ -30,7 +30,7 @@ import java.util.Optional;
  * @param tls client port TLS, empty for plaintext
  * @param replicationTls replication port mTLS, empty for plaintext
  * @param auth caller authentication and authorization, empty to allow all calls
- * @param reloadIntervalSeconds how often credential files are re-read
+ * @param reloadIntervalSeconds how often credential files are re-read, at least 60 (grpc's minimum)
  * @param allowPlaintextReplication allow auth with a plaintext replication port, e.g. when a
  *     service mesh secures it. Otherwise auth requires replicationTls, since the replication port
  *     has no auth and would let peers bypass it.
@@ -84,9 +84,10 @@ public record SecurityConfig(
     Objects.requireNonNull(tls);
     Objects.requireNonNull(replicationTls);
     Objects.requireNonNull(auth);
-    if (reloadIntervalSeconds <= 0) {
+    // grpc silently raises shorter credential reload periods to one minute.
+    if (reloadIntervalSeconds < 60) {
       throw new IllegalArgumentException(
-          "reloadIntervalSeconds must be positive, got: " + reloadIntervalSeconds);
+          "reloadIntervalSeconds must be at least 60, got: " + reloadIntervalSeconds);
     }
     if (auth.isPresent() && replicationTls.isEmpty() && !allowPlaintextReplication) {
       throw new IllegalArgumentException(

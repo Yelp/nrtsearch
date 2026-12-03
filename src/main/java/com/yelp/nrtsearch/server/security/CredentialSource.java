@@ -1,0 +1,50 @@
+/*
+ * Copyright 2026 Yelp Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.yelp.nrtsearch.server.security;
+
+import java.io.Closeable;
+import java.util.Optional;
+import javax.net.ssl.X509ExtendedKeyManager;
+import javax.net.ssl.X509ExtendedTrustManager;
+
+/**
+ * Supplies TLS credentials for the gRPC ports. The default reads PEM files; plugins may add other
+ * sources. Returned managers stay current as credentials rotate.
+ */
+public interface CredentialSource extends Closeable {
+  enum Port {
+    CLIENT,
+    REPLICATION
+  }
+
+  /**
+   * @param port port with TLS configured
+   * @return this node's certificate and private key for the port
+   * @throws IllegalArgumentException if the port has no TLS configured
+   */
+  X509ExtendedKeyManager keyManager(Port port);
+
+  /**
+   * @param port port with TLS configured
+   * @return verifier for peer certificates, empty if the port does not verify peers
+   * @throws IllegalArgumentException if the port has no TLS configured
+   */
+  Optional<X509ExtendedTrustManager> trustManager(Port port);
+
+  /** Stops credential reloads. */
+  @Override
+  void close();
+}
