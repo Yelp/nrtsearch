@@ -36,6 +36,7 @@ public class RetrieverContext {
   private final DocCollector docCollector;
   private final RescoreTask rescoreTask;
   private final int topHits;
+  private final double rewriteTimeMs;
 
   private RetrieverContext(Builder builder) {
     this.name = Objects.requireNonNull(builder.name, "Retriever name must be set");
@@ -51,6 +52,7 @@ public class RetrieverContext {
             builder.docCollector, "Doc collector must be set on retriever: " + name);
     this.rescoreTask = builder.rescoreTask;
     this.topHits = builder.topHits;
+    this.rewriteTimeMs = builder.rewriteTimeMs;
   }
 
   public static Builder newBuilder(String name) {
@@ -66,6 +68,7 @@ public class RetrieverContext {
     private DocCollector docCollector;
     private RescoreTask rescoreTask;
     private int topHits;
+    private double rewriteTimeMs;
 
     private Builder(String name) {
       this.name = name;
@@ -94,6 +97,12 @@ public class RetrieverContext {
 
     public Builder rescoreTask(RescoreTask rescoreTask) {
       this.rescoreTask = rescoreTask;
+      return this;
+    }
+
+    /** Set the time spent rewriting the query of this retriever, in milliseconds. */
+    public Builder rewriteTimeMs(double rewriteTimeMs) {
+      this.rewriteTimeMs = rewriteTimeMs;
       return this;
     }
 
@@ -159,6 +168,11 @@ public class RetrieverContext {
 
   public RescoreTask getRescoreTask() {
     return rescoreTask;
+  }
+
+  /** Get the time spent rewriting the query of this retriever, in milliseconds. */
+  public double getRewriteTimeMs() {
+    return rewriteTimeMs;
   }
 
   public int getTopHits() {

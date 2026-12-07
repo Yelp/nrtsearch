@@ -1141,18 +1141,22 @@ message SearchResponse {
         }
         // Diagnostics for a single retriever in a multi-retriever request
         message RetrieverDiagnostics {
-            // Search time for this retriever
+            // Time to collect the hits of this retriever, after its query is rewritten. Same
+            // meaning for text and KNN retrievers. The rewrite time is in rewriteTimeMs.
             double searchTimeMs = 1;
             // Time for L1 rescoring within this retriever
             double rescoreTimeMs = 2;
             // Total hits recalled by this retriever
             TotalHits totalHits = 3;
-            // Vector diagnostics, only populated for KNN retrievers
-            VectorDiagnostics vectorDiagnostics = 4;
+            // Deprecated, no longer populated. Use rewriteTimeMs for the vector search time.
+            VectorDiagnostics vectorDiagnostics = 4 [deprecated = true];
             // Whether collection for this retriever was cut short by a timeout
             bool hitTimeout = 5;
             // Whether collection for this retriever terminated early (terminateAfter reached)
             bool terminatedEarly = 6;
+            // Time to rewrite the query of this retriever, with the same meaning for text and KNN
+            // retrievers. Rewriting a KNN query runs its vector search.
+            double rewriteTimeMs = 7;
         }
         // Diagnostics specific to multi-retriever search
         message MultiRetrieverDiagnostics {

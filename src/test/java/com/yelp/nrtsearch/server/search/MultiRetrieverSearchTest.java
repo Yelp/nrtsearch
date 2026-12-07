@@ -912,6 +912,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   }
 
   @Test
+  @SuppressWarnings("deprecation")
   public void testMultiRetrieverDiagnostics() {
     SearchResponse response =
         getGrpcServer()
@@ -942,9 +943,9 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
 
     SearchResponse.Diagnostics.RetrieverDiagnostics knnDiag =
         diag.getRetrieverDiagnosticsOrThrow("knn");
-    // KNN retriever: vectorDiagnostics from SearchRequestProcessor, timing and totalHits from
-    // handler
-    assertTrue(knnDiag.hasVectorDiagnostics());
+    // KNN retriever: timing and totalHits from handler. The deprecated vectorDiagnostics is no
+    // longer populated.
+    assertFalse(knnDiag.hasVectorDiagnostics());
     assertTrue(knnDiag.getSearchTimeMs() >= 0);
     assertEquals(5, knnDiag.getTotalHits().getValue());
 
@@ -1015,6 +1016,25 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   }
 
   @Test
+  @SuppressWarnings("deprecation")
+  public void testRewriteTimeReportedForTextAndKnn() {
+    SearchResponse response =
+        getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10), slowKnnRetriever()));
+    SearchResponse.Diagnostics.MultiRetrieverDiagnostics diagnostics =
+        response.getDiagnostics().getMultiRetrieverDiagnostics();
+
+    SearchResponse.Diagnostics.RetrieverDiagnostics textDiag =
+        diagnostics.getRetrieverDiagnosticsOrThrow("text");
+    assertTrue(textDiag.getRewriteTimeMs() >= 0);
+    assertFalse(textDiag.hasVectorDiagnostics());
+
+    SearchResponse.Diagnostics.RetrieverDiagnostics knnDiag =
+        diagnostics.getRetrieverDiagnosticsOrThrow("knn");
+    // The kNN rewrite is the vector search, which is slowed by the filter script
+    assertTrue(knnDiag.getRewriteTimeMs() >= KNN_FILTER_SLEEP_MS);
+  }
+
+  @Test
   public void testRetrievalWallTimeMetric() {
     setVerboseMetrics(true);
     try {
@@ -1060,8 +1080,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
                   .getDiagnostics()
                   .getMultiRetrieverDiagnostics()
                   .getRetrieverDiagnosticsOrThrow("knn")
-                  .getVectorDiagnostics()
-                  .getSearchTimeMs()
+                  .getRewriteTimeMs()
               >= KNN_FILTER_SLEEP_MS);
       assertEquals(before.count() + 1, after.count());
       assertTrue(after.sum() - before.sum() >= KNN_FILTER_SLEEP_MS);

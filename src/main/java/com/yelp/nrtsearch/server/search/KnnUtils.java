@@ -99,36 +99,31 @@ public class KnnUtils {
 
   /**
    * Result of building and resolving a KNN query, holding the retriever query (parsed knn query and
-   * its rewritten, resolved query) and vector diagnostics captured during rewrite.
+   * its rewritten, resolved query) and the time the rewrite took.
    */
-  public record KnnResolveResult(
-      RetrieverQuery retrieverQuery,
-      SearchResponse.Diagnostics.VectorDiagnostics vectorDiagnostics) {}
+  public record KnnResolveResult(RetrieverQuery retrieverQuery, double rewriteTimeMs) {}
 
   /**
-   * Build and resolve (execute) a KNN query, capturing vector diagnostics. No boost is applied —
-   * the retriever boost is stored in RetrieverContext and applied by the blender. Intended to be
+   * Build and resolve (execute) a KNN query, timing its rewrite. No boost is applied — the
+   * retriever boost is stored in RetrieverContext and applied by the blender. Intended to be
    * submitted to a dedicated executor so multiple KNN retrievers can run in parallel without using
    * the search executor.
    *
    * @param knnQuery knn query definition
    * @param indexState index state
    * @param indexSearcher index searcher
-   * @return retriever query with its rewritten query set, and vector diagnostics
+   * @return retriever query with its rewritten query set, and the time the rewrite took
    * @throws IOException if query rewrite fails
    */
   public static KnnResolveResult buildAndResolveKnnQuery(
       KnnQuery knnQuery, IndexState indexState, IndexSearcher indexSearcher) throws IOException {
-    SearchResponse.Diagnostics.VectorDiagnostics.Builder vectorDiagnosticsBuilder =
-        SearchResponse.Diagnostics.VectorDiagnostics.newBuilder();
     RetrieverQuery retrieverQuery = new RetrieverQuery(buildKnnQuery(knnQuery, indexState));
 
-    long vectorSearchStart = System.nanoTime();
+    long rewriteStart = System.nanoTime();
     // Rewriting the query executes the vector search using the executor from the index searcher
-    Query resolvedQuery = retrieverQuery.rewrite(indexSearcher);
-    vectorDiagnosticsBuilder.setSearchTimeMs(((System.nanoTime() - vectorSearchStart) / 1000000.0));
-    setVectorTotalHits(retrieverQuery.getParsedQuery(), resolvedQuery, vectorDiagnosticsBuilder);
-    return new KnnResolveResult(retrieverQuery, vectorDiagnosticsBuilder.build());
+    retrieverQuery.rewrite(indexSearcher);
+    double rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
+    return new KnnResolveResult(retrieverQuery, rewriteTimeMs);
   }
 
   /**
