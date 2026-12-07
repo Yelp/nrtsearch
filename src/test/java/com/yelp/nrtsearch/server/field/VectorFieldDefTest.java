@@ -3456,7 +3456,7 @@ public class VectorFieldDefTest extends ServerTestCase {
             .getDiagnostics()
             .getMultiRetrieverDiagnostics()
             .getRetrieverDiagnosticsOrThrow("knn");
-    assertTrue(knnDiagnostics.getVectorTotalHits().getValue() > 0);
+    assertTrue(knnDiagnostics.getVectorTotalVisited().getValue() > 0);
   }
 
   @Test

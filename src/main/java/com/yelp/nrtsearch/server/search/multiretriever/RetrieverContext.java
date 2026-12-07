@@ -38,7 +38,7 @@ public class RetrieverContext {
   private final RescoreTask rescoreTask;
   private final int topHits;
   private final double rewriteTimeMs;
-  private final TotalHits vectorTotalHits;
+  private final TotalHits vectorTotalVisited;
 
   private RetrieverContext(Builder builder) {
     this.name = Objects.requireNonNull(builder.name, "Retriever name must be set");
@@ -55,7 +55,7 @@ public class RetrieverContext {
     this.rescoreTask = builder.rescoreTask;
     this.topHits = builder.topHits;
     this.rewriteTimeMs = builder.rewriteTimeMs;
-    this.vectorTotalHits = builder.vectorTotalHits;
+    this.vectorTotalVisited = builder.vectorTotalVisited;
   }
 
   public static Builder newBuilder(String name) {
@@ -72,7 +72,7 @@ public class RetrieverContext {
     private RescoreTask rescoreTask;
     private int topHits;
     private double rewriteTimeMs;
-    private TotalHits vectorTotalHits;
+    private TotalHits vectorTotalVisited;
 
     private Builder(String name) {
       this.name = name;
@@ -111,8 +111,8 @@ public class RetrieverContext {
     }
 
     /** Set the total hits of the vector search, for KNN retrievers only. */
-    public Builder vectorTotalHits(TotalHits vectorTotalHits) {
-      this.vectorTotalHits = vectorTotalHits;
+    public Builder vectorTotalVisited(TotalHits vectorTotalVisited) {
+      this.vectorTotalVisited = vectorTotalVisited;
       return this;
     }
 
@@ -186,8 +186,8 @@ public class RetrieverContext {
   }
 
   /** Get the total hits of the vector search, or null for a text retriever. */
-  public TotalHits getVectorTotalHits() {
-    return vectorTotalHits;
+  public TotalHits getVectorTotalVisited() {
+    return vectorTotalVisited;
   }
 
   public int getTopHits() {

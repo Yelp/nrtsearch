@@ -120,7 +120,7 @@ public class KnnUtils {
   public record KnnResolveResult(
       RetrieverQuery retrieverQuery,
       double rewriteTimeMs,
-      com.yelp.nrtsearch.server.grpc.TotalHits vectorTotalHits) {}
+      com.yelp.nrtsearch.server.grpc.TotalHits vectorTotalVisited) {}
 
   /**
    * Build and resolve (execute) a KNN query, timing its rewrite. No boost is applied — the

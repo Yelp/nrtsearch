@@ -325,8 +325,9 @@ public class MultiRetrieverSearch {
       }
       retrieverDiagBuilder.setRewriteTimeMs(retrieverContexts.get(name).getRewriteTimeMs());
       retrieverDiagBuilder.setTotalHits(totalHits);
-      if (retrieverContexts.get(name).getVectorTotalHits() != null) {
-        retrieverDiagBuilder.setVectorTotalHits(retrieverContexts.get(name).getVectorTotalHits());
+      if (retrieverContexts.get(name).getVectorTotalVisited() != null) {
+        retrieverDiagBuilder.setVectorTotalVisited(
+            retrieverContexts.get(name).getVectorTotalVisited());
       }
       retrieverDiagBuilder.setHitTimeout(retrieverResult.hadTimeout());
       retrieverDiagBuilder.setTerminatedEarly(retrieverResult.terminatedEarly());
@@ -435,7 +436,7 @@ public class MultiRetrieverSearch {
       RetrieverQuery retrieverQuery;
       int topHits;
       double rewriteTimeMs;
-      TotalHits vectorTotalHits = null;
+      TotalHits vectorTotalVisited = null;
       ProfileResult.Builder retrieverProfileResult = doProfile ? ProfileResult.newBuilder() : null;
       RetrieverContext.Builder retrieverContextBuilder =
           RetrieverContext.newBuilder(retriever.getName()).boost(retriever.getBoost());
@@ -482,7 +483,7 @@ public class MultiRetrieverSearch {
           }
           retrieverQuery = result.retrieverQuery();
           rewriteTimeMs = result.rewriteTimeMs();
-          vectorTotalHits = result.vectorTotalHits();
+          vectorTotalVisited = result.vectorTotalVisited();
           topHits = retriever.getKnnRetriever().getKnnQuery().getK();
         }
         default ->
@@ -494,7 +495,7 @@ public class MultiRetrieverSearch {
           .retrieverQuery(retrieverQuery)
           .topHits(topHits)
           .rewriteTimeMs(rewriteTimeMs)
-          .vectorTotalHits(vectorTotalHits);
+          .vectorTotalVisited(vectorTotalVisited);
       int numHitsToCollect = computeRetrieverNumHitsToCollect(topHits, retriever);
       if (retriever.hasRescorer()) {
         retrieverContextBuilder.rescoreTask(

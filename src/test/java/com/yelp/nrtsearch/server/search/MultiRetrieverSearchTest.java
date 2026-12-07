@@ -1035,7 +1035,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   }
 
   @Test
-  public void testVectorTotalHitsMatchLegacyKnn() {
+  public void testVectorTotalVisitedMatchLegacyKnn() {
     for (int k : new int[] {2, 5}) {
       SearchResponse multi = getGrpcServer().getBlockingStub().search(rrfRequest(knnRetriever(k)));
       SearchResponse legacy =
@@ -1052,18 +1052,18 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
       assertEquals(k, knnDiag.getTotalHits().getValue());
       assertEquals(
           legacy.getDiagnostics().getVectorDiagnostics(0).getTotalHits(),
-          knnDiag.getVectorTotalHits());
+          knnDiag.getVectorTotalVisited());
     }
   }
 
   @Test
-  public void testVectorTotalHitsNotSetForTextRetriever() {
+  public void testVectorTotalVisitedNotSetForTextRetriever() {
     SearchResponse response =
         getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10), knnRetriever(5)));
     SearchResponse.Diagnostics.MultiRetrieverDiagnostics diagnostics =
         response.getDiagnostics().getMultiRetrieverDiagnostics();
-    assertFalse(diagnostics.getRetrieverDiagnosticsOrThrow("text").hasVectorTotalHits());
-    assertTrue(diagnostics.getRetrieverDiagnosticsOrThrow("knn").hasVectorTotalHits());
+    assertFalse(diagnostics.getRetrieverDiagnosticsOrThrow("text").hasVectorTotalVisited());
+    assertTrue(diagnostics.getRetrieverDiagnosticsOrThrow("knn").hasVectorTotalVisited());
   }
 
   @Test
