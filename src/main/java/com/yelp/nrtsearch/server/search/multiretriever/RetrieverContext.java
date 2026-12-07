@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.server.search.multiretriever;
 
+import com.yelp.nrtsearch.server.grpc.TotalHits;
 import com.yelp.nrtsearch.server.rescore.RescoreTask;
 import com.yelp.nrtsearch.server.search.collectors.DocCollector;
 import java.util.Objects;
@@ -37,6 +38,7 @@ public class RetrieverContext {
   private final RescoreTask rescoreTask;
   private final int topHits;
   private final double rewriteTimeMs;
+  private final TotalHits vectorTotalHits;
 
   private RetrieverContext(Builder builder) {
     this.name = Objects.requireNonNull(builder.name, "Retriever name must be set");
@@ -53,6 +55,7 @@ public class RetrieverContext {
     this.rescoreTask = builder.rescoreTask;
     this.topHits = builder.topHits;
     this.rewriteTimeMs = builder.rewriteTimeMs;
+    this.vectorTotalHits = builder.vectorTotalHits;
   }
 
   public static Builder newBuilder(String name) {
@@ -69,6 +72,7 @@ public class RetrieverContext {
     private RescoreTask rescoreTask;
     private int topHits;
     private double rewriteTimeMs;
+    private TotalHits vectorTotalHits;
 
     private Builder(String name) {
       this.name = name;
@@ -103,6 +107,12 @@ public class RetrieverContext {
     /** Set the time spent rewriting the query of this retriever, in milliseconds. */
     public Builder rewriteTimeMs(double rewriteTimeMs) {
       this.rewriteTimeMs = rewriteTimeMs;
+      return this;
+    }
+
+    /** Set the total hits of the vector search, for KNN retrievers only. */
+    public Builder vectorTotalHits(TotalHits vectorTotalHits) {
+      this.vectorTotalHits = vectorTotalHits;
       return this;
     }
 
@@ -173,6 +183,11 @@ public class RetrieverContext {
   /** Get the time spent rewriting the query of this retriever, in milliseconds. */
   public double getRewriteTimeMs() {
     return rewriteTimeMs;
+  }
+
+  /** Get the total hits of the vector search, or null for a text retriever. */
+  public TotalHits getVectorTotalHits() {
+    return vectorTotalHits;
   }
 
   public int getTopHits() {

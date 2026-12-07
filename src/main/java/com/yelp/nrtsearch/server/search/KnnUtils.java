@@ -71,37 +71,56 @@ public class KnnUtils {
       Query knnQuery,
       Query rewrittenQuery,
       SearchResponse.Diagnostics.VectorDiagnostics.Builder vectorDiagnosticsBuilder) {
-    Query vectorQuery = knnQuery;
-    if (vectorQuery instanceof MinThresholdQuery minThresholdQuery) {
-      vectorQuery = minThresholdQuery.getWrapped();
-    }
-    if (vectorQuery instanceof WithVectorTotalHits withVectorTotalHits) {
-      TotalHits vectorTotalHits = withVectorTotalHits.getTotalHits();
-      if (vectorTotalHits == null) {
-        if (rewrittenQuery instanceof MatchNoDocsQuery) {
-          // Lucene skips the vector search entirely when the filter rewrites to match no
-          // documents, so the per leaf results are never merged and total hits is not set
-          vectorTotalHits = new TotalHits(0, TotalHits.Relation.EQUAL_TO);
-        } else {
-          throw new IllegalStateException(
-              "Vector total hits not available after rewrite of knn query: " + knnQuery);
-        }
-      }
-      vectorDiagnosticsBuilder.setTotalHits(
-          com.yelp.nrtsearch.server.grpc.TotalHits.newBuilder()
-              .setRelation(
-                  com.yelp.nrtsearch.server.grpc.TotalHits.Relation.valueOf(
-                      vectorTotalHits.relation().name()))
-              .setValue(vectorTotalHits.value())
-              .build());
+    com.yelp.nrtsearch.server.grpc.TotalHits vectorTotalHits =
+        getVectorTotalHits(knnQuery, rewrittenQuery);
+    if (vectorTotalHits != null) {
+      vectorDiagnosticsBuilder.setTotalHits(vectorTotalHits);
     }
   }
 
   /**
-   * Result of building and resolving a KNN query, holding the retriever query (parsed knn query and
-   * its rewritten, resolved query) and the time the rewrite took.
+   * Get the total hits of the vector search of a rewritten KNN query.
+   *
+   * @return total hits, or null if the query does not report them
+   * @throws IllegalStateException if the query should report them but does not
    */
-  public record KnnResolveResult(RetrieverQuery retrieverQuery, double rewriteTimeMs) {}
+  private static com.yelp.nrtsearch.server.grpc.TotalHits getVectorTotalHits(
+      Query knnQuery, Query rewrittenQuery) {
+    Query vectorQuery = knnQuery;
+    if (vectorQuery instanceof MinThresholdQuery minThresholdQuery) {
+      vectorQuery = minThresholdQuery.getWrapped();
+    }
+    if (!(vectorQuery instanceof WithVectorTotalHits withVectorTotalHits)) {
+      return null;
+    }
+    TotalHits vectorTotalHits = withVectorTotalHits.getTotalHits();
+    if (vectorTotalHits == null) {
+      if (rewrittenQuery instanceof MatchNoDocsQuery) {
+        // Lucene skips the vector search entirely when the filter rewrites to match no
+        // documents, so the per leaf results are never merged and total hits is not set
+        vectorTotalHits = new TotalHits(0, TotalHits.Relation.EQUAL_TO);
+      } else {
+        throw new IllegalStateException(
+            "Vector total hits not available after rewrite of knn query: " + knnQuery);
+      }
+    }
+    return com.yelp.nrtsearch.server.grpc.TotalHits.newBuilder()
+        .setRelation(
+            com.yelp.nrtsearch.server.grpc.TotalHits.Relation.valueOf(
+                vectorTotalHits.relation().name()))
+        .setValue(vectorTotalHits.value())
+        .build();
+  }
+
+  /**
+   * Result of building and resolving a KNN query, holding the retriever query (parsed knn query and
+   * its rewritten, resolved query), the time the rewrite took, and the total hits of the vector
+   * search.
+   */
+  public record KnnResolveResult(
+      RetrieverQuery retrieverQuery,
+      double rewriteTimeMs,
+      com.yelp.nrtsearch.server.grpc.TotalHits vectorTotalHits) {}
 
   /**
    * Build and resolve (execute) a KNN query, timing its rewrite. No boost is applied — the
@@ -121,9 +140,12 @@ public class KnnUtils {
 
     long rewriteStart = System.nanoTime();
     // Rewriting the query executes the vector search using the executor from the index searcher
-    retrieverQuery.rewrite(indexSearcher);
+    Query rewrittenQuery = retrieverQuery.rewrite(indexSearcher);
     double rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
-    return new KnnResolveResult(retrieverQuery, rewriteTimeMs);
+    return new KnnResolveResult(
+        retrieverQuery,
+        rewriteTimeMs,
+        getVectorTotalHits(retrieverQuery.getParsedQuery(), rewrittenQuery));
   }
 
   /**

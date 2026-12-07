@@ -1148,7 +1148,8 @@ message SearchResponse {
             double rescoreTimeMs = 2;
             // Total hits recalled by this retriever
             TotalHits totalHits = 3;
-            // Deprecated, no longer populated. Use rewriteTimeMs for the vector search time.
+            // Deprecated, no longer populated. Use rewriteTimeMs for the vector search time and
+            // vectorTotalHits for the vector search total hits.
             VectorDiagnostics vectorDiagnostics = 4 [deprecated = true];
             // Whether collection for this retriever was cut short by a timeout
             bool hitTimeout = 5;
@@ -1157,6 +1158,10 @@ message SearchResponse {
             // Time to rewrite the query of this retriever, with the same meaning for text and KNN
             // retrievers. Rewriting a KNN query runs its vector search.
             double rewriteTimeMs = 7;
+            // Total hits reported by the vector search of a KNN retriever. This is the number of
+            // vectors it visited, or of documents accepted by the filter for an exact search,
+            // summed over segments, so it can exceed topHits. Not set for text retrievers.
+            TotalHits vectorTotalHits = 8;
         }
         // Diagnostics specific to multi-retriever search
         message MultiRetrieverDiagnostics {

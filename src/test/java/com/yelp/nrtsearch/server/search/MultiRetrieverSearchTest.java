@@ -1035,6 +1035,38 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   }
 
   @Test
+  public void testVectorTotalHitsMatchLegacyKnn() {
+    for (int k : new int[] {2, 5}) {
+      SearchResponse multi = getGrpcServer().getBlockingStub().search(rrfRequest(knnRetriever(k)));
+      SearchResponse legacy =
+          getGrpcServer()
+              .getBlockingStub()
+              .search(
+                  baseRequest().addKnn(knnRetriever(k).getKnnRetriever().getKnnQuery()).build());
+      SearchResponse.Diagnostics.RetrieverDiagnostics knnDiag =
+          multi
+              .getDiagnostics()
+              .getMultiRetrieverDiagnostics()
+              .getRetrieverDiagnosticsOrThrow("knn");
+      // The retriever returns k hits, while the vector search reports its own total
+      assertEquals(k, knnDiag.getTotalHits().getValue());
+      assertEquals(
+          legacy.getDiagnostics().getVectorDiagnostics(0).getTotalHits(),
+          knnDiag.getVectorTotalHits());
+    }
+  }
+
+  @Test
+  public void testVectorTotalHitsNotSetForTextRetriever() {
+    SearchResponse response =
+        getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10), knnRetriever(5)));
+    SearchResponse.Diagnostics.MultiRetrieverDiagnostics diagnostics =
+        response.getDiagnostics().getMultiRetrieverDiagnostics();
+    assertFalse(diagnostics.getRetrieverDiagnosticsOrThrow("text").hasVectorTotalHits());
+    assertTrue(diagnostics.getRetrieverDiagnosticsOrThrow("knn").hasVectorTotalHits());
+  }
+
+  @Test
   public void testRetrievalWallTimeMetric() {
     setVerboseMetrics(true);
     try {
