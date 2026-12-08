@@ -84,6 +84,7 @@ dependencies {
     implementation libs.fastutil
     implementation libs.grpc.netty.shaded
     implementation libs.grpc.services
+    implementation libs.grpc.util
     implementation libs.gson
     implementation libs.guice
     implementation libs.jackson.databind
