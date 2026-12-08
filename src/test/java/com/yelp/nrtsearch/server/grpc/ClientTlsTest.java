@@ -85,6 +85,17 @@ public class ClientTlsTest {
   }
 
   private void startServer(String clientAuth, String credentialSource) throws IOException {
+    startServerWithConfig(
+        "security:",
+        "  credentialSource: " + credentialSource,
+        "  tls:",
+        "    certFile: " + file("server1.pem"),
+        "    keyFile: " + file("server1.key"),
+        "    caFile: " + file("ca.pem"),
+        "    clientAuth: " + clientAuth);
+  }
+
+  private void startServerWithConfig(String... securityLines) throws IOException {
     port = PortUtils.findAvailablePort();
     String config =
         String.join(
@@ -94,13 +105,7 @@ public class ClientTlsTest {
             "bucketName: " + BUCKET,
             "stateDir: " + folder.newFolder("state"),
             "indexDir: " + folder.newFolder("index"),
-            "security:",
-            "  credentialSource: " + credentialSource,
-            "  tls:",
-            "    certFile: " + file("server1.pem"),
-            "    keyFile: " + file("server1.key"),
-            "    caFile: " + file("ca.pem"),
-            "    clientAuth: " + clientAuth);
+            String.join("\n", securityLines));
     NrtsearchConfig configuration =
         new NrtsearchConfig(new ByteArrayInputStream(config.getBytes()));
     executorFactory = new ExecutorFactory(configuration.getThreadPoolConfiguration());
@@ -142,6 +147,18 @@ public class ClientTlsTest {
 
   private void assertRejected(ChannelCredentials credentials) {
     assertThrows(StatusRuntimeException.class, () -> status(credentials));
+  }
+
+  @Test
+  public void testNoSecurityConfigServesPlaintext() throws IOException {
+    startServerWithConfig();
+    assertEquals(TransferStatusCode.Done, status(InsecureChannelCredentials.create()));
+  }
+
+  @Test
+  public void testEmptySecuritySectionServesPlaintext() throws IOException {
+    startServerWithConfig("security:");
+    assertEquals(TransferStatusCode.Done, status(InsecureChannelCredentials.create()));
   }
 
   @Test
