@@ -122,7 +122,7 @@ Auth without TLS follows Elasticsearch's model:
 
 ### Clients and gateway
 
-- `NrtsearchClientBuilder` and the CLI get TLS and API-key options. Keys are sent as `CallCredentials` and are never logged.
+- `NrtsearchClient` and the CLI get TLS and API-key options; `ClientTlsCredentials` builds TLS credentials for any gRPC client. Keys are sent as `CallCredentials` and are never logged.
 - The REST gateway gets an optional HTTPS listener and TLS to the server. grpc-gateway already forwards `Authorization`.
 
 ## Alternatives

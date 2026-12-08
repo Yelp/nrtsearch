@@ -16,7 +16,10 @@
 package com.yelp.nrtsearch.tools.cli;
 
 import com.yelp.nrtsearch.server.Version;
+import com.yelp.nrtsearch.server.grpc.ClientTlsCredentials;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -98,8 +101,45 @@ public class NrtsearchClientCommand implements Runnable {
       description = "Print version information and exit")
   private boolean printVersion;
 
+  @CommandLine.Option(
+      names = {"--tls"},
+      description = "Connect over TLS, trusting the JVM's CAs unless --tlsCaFile is set")
+  private boolean tls;
+
+  @CommandLine.Option(
+      names = {"--tlsCaFile"},
+      description = "PEM CA bundle that issued the server certificate; implies --tls")
+  private String tlsCaFile;
+
+  @CommandLine.Option(
+      names = {"--tlsCertFile"},
+      description = "PEM client certificate for mTLS; implies --tls")
+  private String tlsCertFile;
+
+  @CommandLine.Option(
+      names = {"--tlsKeyFile"},
+      description = "PEM client private key for mTLS; implies --tls")
+  private String tlsKeyFile;
+
+  @CommandLine.Option(
+      names = {"--tlsAuthority"},
+      description = "Name to verify in the server certificate, if it differs from --host")
+  private String tlsAuthority;
+
   public NrtsearchClient getClient() {
-    return new NrtsearchClient(getHostname(), getPort(), getMetadata());
+    if (!tls && tlsCaFile == null && tlsCertFile == null && tlsKeyFile == null) {
+      return new NrtsearchClient(getHostname(), getPort(), getMetadata());
+    }
+    try {
+      return new NrtsearchClient(
+          getHostname(),
+          getPort(),
+          getMetadata(),
+          ClientTlsCredentials.create(tlsCaFile, tlsCertFile, tlsKeyFile),
+          tlsAuthority);
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to read TLS files", e);
+    }
   }
 
   public static void main(String[] args) {

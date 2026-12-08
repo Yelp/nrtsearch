@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.grpc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -27,6 +28,7 @@ import com.yelp.nrtsearch.server.config.SecurityConfig;
 import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.test_utils.AmazonS3Provider;
 import com.yelp.nrtsearch.test_utils.PortUtils;
+import com.yelp.nrtsearch.tools.cli.NrtsearchClientCommand;
 import io.grpc.ChannelCredentials;
 import io.grpc.Grpc;
 import io.grpc.InsecureChannelCredentials;
@@ -49,6 +51,7 @@ import org.junit.ClassRule;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import picocli.CommandLine;
 
 /** Starts {@link NrtsearchServer} with TLS on the client port and connects to it. */
 public class ClientTlsTest {
@@ -212,6 +215,60 @@ public class ClientTlsTest {
         assertThrows(
             IllegalArgumentException.class, () -> NrtsearchServer.createCredentialSource(config));
     assertTrue(e.getMessage().contains("replicationTls is not supported yet"));
+  }
+
+  @Test
+  public void testNrtsearchClientOverTls() throws IOException {
+    startServer("NONE", "file");
+    try (NrtsearchClient client =
+        new NrtsearchClient(
+            "localhost",
+            port,
+            null,
+            ClientTlsCredentials.create(file("ca.pem"), null, null),
+            "foo.test.google.fr")) {
+      assertEquals(
+          TransferStatusCode.Done,
+          client.getBlockingStub().status(HealthCheckRequest.getDefaultInstance()).getHealth());
+    }
+  }
+
+  private int cli(String... args) {
+    return new CommandLine(new NrtsearchClientCommand()).execute(args);
+  }
+
+  @Test
+  public void testCliOverMtls() throws IOException {
+    startServer("REQUIRE", "file");
+    String port = String.valueOf(this.port);
+    String authority = "foo.test.google.fr";
+    String ca = file("ca.pem");
+    String cert = file("client.pem");
+    String key = file("client.key");
+    assertEquals(
+        0,
+        cli(
+            "-p",
+            port,
+            "--tlsCaFile",
+            ca,
+            "--tlsCertFile",
+            cert,
+            "--tlsKeyFile",
+            key,
+            "--tlsAuthority",
+            authority,
+            "indices"));
+    // Uses indices: status calls System.exit on failure. Without a client certificate, or
+    // without TLS, the server rejects the call.
+    assertNotEquals(0, cli("-p", port, "--tlsCaFile", ca, "--tlsAuthority", authority, "indices"));
+    assertNotEquals(0, cli("-p", port, "indices"));
+  }
+
+  @Test
+  public void testClientCertNeedsKey() {
+    assertThrows(
+        IllegalArgumentException.class, () -> ClientTlsCredentials.create(null, "c.pem", null));
   }
 
   @Test
