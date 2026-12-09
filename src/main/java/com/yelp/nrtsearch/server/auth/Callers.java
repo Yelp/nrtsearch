@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
 
 /**
  * The callers allowed to use the server, parsed from the callers file. Each caller has one
@@ -121,7 +122,15 @@ public final class Callers {
    * @throws IllegalArgumentException if the file is invalid
    */
   public static Callers parse(String yaml) {
-    Object root = new Yaml(new SafeConstructor(new LoaderOptions())).load(yaml);
+    LoaderOptions options = new LoaderOptions();
+    // A repeated key would otherwise keep only its last value, e.g. dropping earlier grants.
+    options.setAllowDuplicateKeys(false);
+    Object root;
+    try {
+      root = new Yaml(new SafeConstructor(options)).load(yaml);
+    } catch (YAMLException e) {
+      throw new IllegalArgumentException("Invalid callers file: " + e.getMessage(), e);
+    }
     if (!(root instanceof Map<?, ?> rootMap) || !(rootMap.get("callers") instanceof List<?> list)) {
       throw new IllegalArgumentException("Callers file must have a top-level callers list");
     }
@@ -160,7 +169,7 @@ public final class Callers {
       throw new IllegalArgumentException("Each " + what + " must be a map");
     }
     for (Object key : map.keySet()) {
-      if (!allowedKeys.contains(key)) {
+      if (!(key instanceof String name) || !allowedKeys.contains(name)) {
         throw new IllegalArgumentException("Unknown " + what + " key: " + key);
       }
     }
@@ -179,7 +188,12 @@ public final class Callers {
     if (!(value instanceof List<?> list)) {
       throw new IllegalArgumentException(what + " must be a list");
     }
-    return list.stream().map(Object::toString).toList();
+    for (Object item : list) {
+      if (!(item instanceof String)) {
+        throw new IllegalArgumentException(what + " entries must be strings, quote it: " + item);
+      }
+    }
+    return list.stream().map(String.class::cast).toList();
   }
 
   /**

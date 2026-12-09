@@ -145,4 +145,37 @@ public class CallersTest {
         "callers:",
         "  - {name: a, certSubject: CN=a, grants: [{indices: [], permissions: [SEARCH]}]}");
   }
+
+  @Test
+  public void testDuplicateKeysRejected() {
+    assertInvalid(
+        "Invalid callers file",
+        "callers:",
+        "  - name: a",
+        "    certSubject: CN=a",
+        "    grants: [{indices: [i], permissions: [ADMIN]}]",
+        "    grants: [{indices: [j], permissions: [SEARCH]}]");
+  }
+
+  @Test
+  public void testNonStringListEntriesRejected() {
+    assertInvalid(
+        "quote it",
+        "callers:",
+        "  - {name: a, certSubject: CN=a, grants: [{indices: [007], permissions: [SEARCH]}]}");
+    assertInvalid(
+        "quote it",
+        "callers:",
+        "  - {name: a, certSubject: CN=a, grants: [{indices: [yes], permissions: [SEARCH]}]}");
+    assertInvalid(
+        "quote it",
+        "callers:",
+        "  - {name: a, certSubject: CN=a, grants: [{indices: [~], permissions: [SEARCH]}]}");
+  }
+
+  @Test
+  public void testMalformedYamlIsIllegalArgument() {
+    assertInvalid("Invalid callers file", "callers: [unclosed");
+    assertInvalid("Unknown caller key", "callers:", "  - {name: a, certSubject: CN=a, ~: x}");
+  }
 }
