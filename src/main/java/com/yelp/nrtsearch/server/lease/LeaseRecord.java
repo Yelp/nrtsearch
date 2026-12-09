@@ -19,6 +19,9 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
+import com.fasterxml.jackson.databind.type.LogicalType;
 import java.io.IOException;
 
 /**
@@ -26,7 +29,8 @@ import java.io.IOException;
  *
  * <p>{@code holder}, {@code epoch} and {@code sequence} are required when parsing, so a truncated
  * or empty object fails instead of reading as a free lease at epoch 0. A free lease is written with
- * {@code "holder": null}.
+ * {@code "holder": null}. Numbers must be JSON integers: null, strings and decimals are rejected
+ * rather than turned into 0 or truncated.
  *
  * @param holder current holder, or null if the lease is free
  * @param epoch increases by one on every takeover; the holder uses it as its PrimaryGen
@@ -39,8 +43,20 @@ public record LeaseRecord(
     @JsonProperty(required = true) long sequence,
     long updatedAtMs) {
 
-  private static final ObjectMapper OBJECT_MAPPER =
-      new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+  private static final ObjectMapper OBJECT_MAPPER = createObjectMapper();
+
+  private static ObjectMapper createObjectMapper() {
+    ObjectMapper mapper =
+        new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+            .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
+            .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false);
+    mapper
+        .coercionConfigFor(LogicalType.Integer)
+        .setCoercion(CoercionInputShape.String, CoercionAction.Fail)
+        .setCoercion(CoercionInputShape.EmptyString, CoercionAction.Fail);
+    return mapper;
+  }
 
   /**
    * @return a free lease record

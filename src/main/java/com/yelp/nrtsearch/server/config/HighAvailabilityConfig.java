@@ -105,13 +105,15 @@ public class HighAvailabilityConfig {
       throw new IllegalArgumentException(
           "clockMarginMs must be non-negative, got: " + clockMarginMs);
     }
-    if (leaseRenewalDeadlineMs < 2 * leaseRenewalIntervalMs) {
+    // Both rules are written so they can't overflow: deadline / 2 < interval is exactly
+    // deadline < 2 * interval for positive longs, and duration - deadline is never negative here
+    if (leaseRenewalDeadlineMs / 2 < leaseRenewalIntervalMs) {
       throw new IllegalArgumentException(
           String.format(
               "leaseRenewalDeadlineMs (%d) must be at least twice leaseRenewalIntervalMs (%d)",
               leaseRenewalDeadlineMs, leaseRenewalIntervalMs));
     }
-    if (leaseRenewalDeadlineMs + clockMarginMs >= leaseDurationMs) {
+    if (clockMarginMs >= leaseDurationMs - leaseRenewalDeadlineMs) {
       throw new IllegalArgumentException(
           String.format(
               "leaseRenewalDeadlineMs (%d) + clockMarginMs (%d) must be less than"

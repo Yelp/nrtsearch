@@ -67,6 +67,10 @@ public class LeaseRecordTest {
       "{\"holder\":null,\"sequence\":2}",
       "{\"holder\":null,\"epoch\":1}",
       "{\"holder\":{},\"epoch\":1,\"sequence\":2}",
+      "{\"holder\":null,\"epoch\":null,\"sequence\":null}",
+      "{\"holder\":null,\"epoch\":\"\",\"sequence\":2}",
+      "{\"holder\":null,\"epoch\":\"1\",\"sequence\":2}",
+      "{\"holder\":null,\"epoch\":1.5,\"sequence\":2}",
     };
     for (String json : incomplete) {
       assertThrows(json, IOException.class, () -> parse(json));

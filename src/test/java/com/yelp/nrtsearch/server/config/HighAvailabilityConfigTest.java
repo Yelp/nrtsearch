@@ -104,6 +104,14 @@ public class HighAvailabilityConfigTest {
   }
 
   @Test
+  public void testTimingRulesDoNotOverflow() {
+    // 2 * interval and deadline + margin would wrap to negative and pass a naive check
+    assertInvalid(
+        "must be at least twice", timings(Long.MAX_VALUE, Long.MAX_VALUE - 1, Long.MAX_VALUE, 0));
+    assertInvalid("must be less than leaseDurationMs", timings(1000, Long.MAX_VALUE, 5000, 1));
+  }
+
+  @Test
   public void testNonPositiveValues() {
     assertInvalid("leaseRenewalIntervalMs must be positive", timings(0, 3000, 5000, 0));
     assertInvalid("leaseRenewalDeadlineMs must be positive", timings(1000, 0, 5000, 0));
