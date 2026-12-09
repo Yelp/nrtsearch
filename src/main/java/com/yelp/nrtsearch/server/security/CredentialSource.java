@@ -15,14 +15,15 @@
  */
 package com.yelp.nrtsearch.server.security;
 
+import com.yelp.nrtsearch.server.auth.Callers;
 import java.io.Closeable;
 import java.util.Optional;
 import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
- * Supplies TLS credentials for the gRPC ports. The default reads PEM files; plugins may add other
- * sources. Returned managers stay current as credentials rotate.
+ * Supplies TLS credentials for the gRPC ports and the callers allowed to use the server. The
+ * default reads files; plugins may add other sources. Returned values stay current as they rotate.
  */
 public interface CredentialSource extends Closeable {
   enum Port {
@@ -43,6 +44,12 @@ public interface CredentialSource extends Closeable {
    * @throws IllegalArgumentException if the port has no TLS configured
    */
   Optional<X509ExtendedTrustManager> trustManager(Port port);
+
+  /**
+   * @return the current callers, kept current as the source changes
+   * @throws IllegalStateException if auth is not configured
+   */
+  Callers callers();
 
   /** Stops credential reloads. */
   @Override

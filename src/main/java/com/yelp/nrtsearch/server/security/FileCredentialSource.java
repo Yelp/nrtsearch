@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.server.security;
 
+import com.yelp.nrtsearch.server.auth.Callers;
 import com.yelp.nrtsearch.server.config.SecurityConfig;
 import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import io.grpc.util.AdvancedTlsX509KeyManager;
@@ -24,6 +25,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.security.GeneralSecurityException;
 import java.util.ArrayList;
@@ -33,27 +35,35 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.X509ExtendedKeyManager;
 import javax.net.ssl.X509ExtendedTrustManager;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * Reads PEM files named in {@link SecurityConfig} and re-reads them every {@code
- * reloadIntervalSeconds}. Files that can't be loaded at startup fail construction; a bad file at
- * reload keeps the last good credentials.
+ * Reads the PEM files and callers file named in {@link SecurityConfig} and re-reads them every
+ * {@code reloadIntervalSeconds}. Files that can't be loaded at startup fail construction; a bad
+ * file at reload keeps the last good credentials.
  */
 public class FileCredentialSource implements CredentialSource {
+  private static final Logger logger = LoggerFactory.getLogger(FileCredentialSource.class);
   private final ScheduledExecutorService reloader;
   private final Map<Port, X509ExtendedKeyManager> keyManagers = new EnumMap<>(Port.class);
   private final Map<Port, Optional<X509ExtendedTrustManager>> trustManagers =
       new EnumMap<>(Port.class);
   private final List<Runnable> stopReloads = new ArrayList<>();
+  private Path callersFile;
+  private FileTime callersModified;
+  private volatile Callers callers;
 
   /**
    * @param config security config; ports without TLS are skipped
    * @throws IOException if a file can't be read
    * @throws GeneralSecurityException if a file isn't a valid certificate or key
-   * @throws IllegalArgumentException if a private key is world-readable
+   * @throws IllegalArgumentException if a private key or the callers file is world-readable or the
+   *     callers file is invalid
    */
   public FileCredentialSource(SecurityConfig config) throws IOException, GeneralSecurityException {
     this(
@@ -75,6 +85,15 @@ public class FileCredentialSource implements CredentialSource {
       }
       if (config.replicationTls().isPresent()) {
         load(Port.REPLICATION, config.replicationTls().get(), config.reloadIntervalSeconds());
+      }
+      if (config.auth().isPresent()) {
+        callersFile = Path.of(config.auth().get().callersFile());
+        readCallers();
+        int interval = config.reloadIntervalSeconds();
+        ScheduledFuture<?> reload =
+            reloader.scheduleWithFixedDelay(
+                this::reloadCallers, interval, interval, TimeUnit.SECONDS);
+        stopReloads.add(() -> reload.cancel(false));
       }
     } catch (IOException | GeneralSecurityException | RuntimeException e) {
       close();
@@ -109,6 +128,25 @@ public class FileCredentialSource implements CredentialSource {
     trustManagers.put(port, Optional.of(trustManager));
   }
 
+  private void readCallers() throws IOException {
+    checkNotWorldReadable(callersFile);
+    FileTime modified = Files.getLastModifiedTime(callersFile);
+    callers = Callers.parse(Files.readString(callersFile));
+    callersModified = modified;
+  }
+
+  /** A bad file is logged on every attempt until fixed, and the last good callers stay in use. */
+  private void reloadCallers() {
+    try {
+      if (!Files.getLastModifiedTime(callersFile).equals(callersModified)) {
+        readCallers();
+        logger.info("Reloaded callers file {}", callersFile);
+      }
+    } catch (IOException | RuntimeException e) {
+      logger.warn("Keeping previous callers, failed to reload {}: {}", callersFile, e.getMessage());
+    }
+  }
+
   /**
    * Refuses keys any local user can read. Group-read is allowed since sharing keys via a group is
    * common, e.g. Debian's ssl-cert group or Kubernetes fsGroup.
@@ -117,7 +155,7 @@ public class FileCredentialSource implements CredentialSource {
     try {
       if (Files.getPosixFilePermissions(keyFile).contains(PosixFilePermission.OTHERS_READ)) {
         throw new IllegalArgumentException(
-            "Private key is world-readable, remove read access for others: " + keyFile);
+            "File is world-readable, remove read access for others: " + keyFile);
       }
     } catch (UnsupportedOperationException e) {
       // Not a POSIX file system, nothing to check.
@@ -140,6 +178,14 @@ public class FileCredentialSource implements CredentialSource {
     if (!keyManagers.containsKey(port)) {
       throw new IllegalArgumentException("No TLS configured for port: " + port);
     }
+  }
+
+  @Override
+  public Callers callers() {
+    if (callers == null) {
+      throw new IllegalStateException("No auth configured");
+    }
+    return callers;
   }
 
   @Override
