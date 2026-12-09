@@ -1,0 +1,77 @@
+/*
+ * Copyright 2026 Yelp Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.yelp.nrtsearch.server.lease;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+
+/**
+ * Contents of the Primary lease.
+ *
+ * <p>{@code holder}, {@code epoch} and {@code sequence} are required when parsing, so a truncated
+ * or empty object fails instead of reading as a free lease at epoch 0. A free lease is written with
+ * {@code "holder": null}.
+ *
+ * @param holder current holder, or null if the lease is free
+ * @param epoch increases by one on every takeover; the holder uses it as its PrimaryGen
+ * @param sequence increases by one on every write, so every write has different content
+ * @param updatedAtMs wall-clock time of the last write, for humans only; expiry never depends on it
+ */
+public record LeaseRecord(
+    @JsonProperty(required = true) LeaseHolder holder,
+    @JsonProperty(required = true) long epoch,
+    @JsonProperty(required = true) long sequence,
+    long updatedAtMs) {
+
+  private static final ObjectMapper OBJECT_MAPPER =
+      new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
+
+  /**
+   * @return a free lease record
+   */
+  public static LeaseRecord freeLease(long epoch, long sequence, long updatedAtMs) {
+    return new LeaseRecord(null, epoch, sequence, updatedAtMs);
+  }
+
+  /**
+   * @return if no process holds the lease
+   */
+  @JsonIgnore
+  public boolean isFree() {
+    return holder == null;
+  }
+
+  /** Serialize to JSON bytes. */
+  public byte[] toBytes() {
+    try {
+      return OBJECT_MAPPER.writeValueAsBytes(this);
+    } catch (IOException e) {
+      throw new IllegalStateException("Failed to serialize lease record", e);
+    }
+  }
+
+  /**
+   * Parse from JSON bytes. Unknown fields are ignored, so newer versions can add fields.
+   *
+   * @throws IOException if the bytes are not a valid lease record
+   */
+  public static LeaseRecord fromBytes(byte[] bytes) throws IOException {
+    return OBJECT_MAPPER.readValue(bytes, LeaseRecord.class);
+  }
+}

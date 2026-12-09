@@ -49,10 +49,10 @@ public class NrtsearchConfig {
       Paths.get(DEFAULT_USER_DIR.toString(), "default_index");
   private static final String DEFAULT_BUCKET_NAME = "DEFAULT_REMOTE_BUCKET";
   static final int DEFAULT_MAX_S3_CLIENT_RETRIES = 20;
-  private static final String DEFAULT_HOSTNAME = "localhost";
+  public static final String DEFAULT_HOSTNAME = "localhost";
   private static final int DEFAULT_PORT = 50051;
   private static final int DEFAULT_REPLICATION_PORT = 50052;
-  private static final String DEFAULT_NODE_NAME = "main";
+  public static final String DEFAULT_NODE_NAME = "main";
   // buckets represent number of requests completed in "less than" seconds
   private static final double[] DEFAULT_METRICS_BUCKETS =
       new double[] {.005, .01, .025, .05, .075, .1, .25, .5, .75, 1, 2.5, 5, 7.5, 10};
@@ -121,6 +121,7 @@ public class NrtsearchConfig {
   private final boolean s3RefreshNotifyAfterUpload;
   private final IsolatedReplicaConfig isolatedReplicaConfig;
   private final SecurityConfig securityConfig;
+  private final HighAvailabilityConfig highAvailabilityConfig;
 
   @Inject
   public NrtsearchConfig(InputStream yamlStream) {
@@ -208,6 +209,7 @@ public class NrtsearchConfig {
     s3RefreshNotifyAfterUpload = configReader.getBoolean("s3RefreshNotifyAfterUpload", false);
     isolatedReplicaConfig = IsolatedReplicaConfig.fromConfig(configReader);
     securityConfig = SecurityConfig.fromConfig(configReader);
+    highAvailabilityConfig = HighAvailabilityConfig.fromConfig(configReader);
 
     List<String> indicesWithOverrides = configReader.getKeysOrEmpty("indexLiveSettingsOverrides");
     Map<String, IndexLiveSettings> liveSettingsMap = new HashMap<>();
@@ -445,6 +447,10 @@ public class NrtsearchConfig {
 
   public SecurityConfig getSecurityConfig() {
     return securityConfig;
+  }
+
+  public HighAvailabilityConfig getHighAvailabilityConfig() {
+    return highAvailabilityConfig;
   }
 
   /**
