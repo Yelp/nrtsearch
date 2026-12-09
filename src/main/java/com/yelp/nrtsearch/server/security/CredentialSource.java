@@ -57,12 +57,17 @@ public interface CredentialSource extends Closeable {
    * @param port port with TLS configured
    * @return credentials for connecting to other nodes on the port: present this node's certificate
    *     and verify the peer with the port's trust manager
+   * @throws IllegalArgumentException if the port has no trust manager, so node-to-node connections
+   *     never fall back to the JVM's CAs
    */
   default ChannelCredentials channelCredentials(Port port) {
-    TlsChannelCredentials.Builder builder =
-        TlsChannelCredentials.newBuilder().keyManager(keyManager(port));
-    trustManager(port).ifPresent(builder::trustManager);
-    return builder.build();
+    return TlsChannelCredentials.newBuilder()
+        .keyManager(keyManager(port))
+        .trustManager(
+            trustManager(port)
+                .orElseThrow(
+                    () -> new IllegalArgumentException("No trust manager for port: " + port)))
+        .build();
   }
 
   /** Stops credential reloads. */

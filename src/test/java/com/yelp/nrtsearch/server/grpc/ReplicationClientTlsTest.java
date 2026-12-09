@@ -153,4 +153,16 @@ public class ReplicationClientTlsTest {
             "localhost", server.getPort(), true, 5000, InsecureChannelCredentials.create());
     assertThrows(StatusRuntimeException.class, () -> client.getCurrentSearcherVersion("index"));
   }
+
+  @Test
+  public void testChannelCredentialsNeedTrustManager() throws Exception {
+    TlsConfig noCa = new TlsConfig(file("server1.pem"), file("server1.key"), null, ClientAuth.NONE);
+    try (FileCredentialSource clientOnly =
+        new FileCredentialSource(
+            new SecurityConfig(
+                "file", Optional.of(noCa), Optional.empty(), Optional.empty(), 60, false))) {
+      assertThrows(
+          IllegalArgumentException.class, () -> clientOnly.channelCredentials(Port.CLIENT));
+    }
+  }
 }
