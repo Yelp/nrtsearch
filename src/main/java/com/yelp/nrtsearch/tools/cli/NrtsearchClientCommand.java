@@ -123,11 +123,16 @@ public class NrtsearchClientCommand implements Runnable {
 
   @CommandLine.Option(
       names = {"--tlsAuthority"},
-      description = "Name to verify in the server certificate, if it differs from --host")
+      description =
+          "Name to verify in the server certificate, if it differs from --host; implies --tls")
   private String tlsAuthority;
 
   public NrtsearchClient getClient() {
-    if (!tls && tlsCaFile == null && tlsCertFile == null && tlsKeyFile == null) {
+    if (!tls
+        && tlsCaFile == null
+        && tlsCertFile == null
+        && tlsKeyFile == null
+        && tlsAuthority == null) {
       return new NrtsearchClient(getHostname(), getPort(), getMetadata());
     }
     try {

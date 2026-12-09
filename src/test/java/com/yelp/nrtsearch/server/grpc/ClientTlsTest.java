@@ -266,6 +266,15 @@ public class ClientTlsTest {
   }
 
   @Test
+  public void testCliTlsAuthorityImpliesTls() throws IOException {
+    startServerWithConfig();
+    String port = String.valueOf(this.port);
+    assertEquals(0, cli("-p", port, "indices"));
+    // A TLS handshake against this plaintext server fails, so success would mean plaintext.
+    assertNotEquals(0, cli("-p", port, "--tlsAuthority", "foo.test.google.fr", "indices"));
+  }
+
+  @Test
   public void testClientCertNeedsKey() {
     assertThrows(
         IllegalArgumentException.class, () -> ClientTlsCredentials.create(null, "c.pem", null));
