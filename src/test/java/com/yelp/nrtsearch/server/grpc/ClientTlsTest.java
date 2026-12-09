@@ -24,8 +24,6 @@ import com.google.inject.Guice;
 import com.yelp.nrtsearch.module.TestNrtsearchModule;
 import com.yelp.nrtsearch.server.concurrent.ExecutorFactory;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
-import com.yelp.nrtsearch.server.config.SecurityConfig;
-import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.test_utils.AmazonS3Provider;
 import com.yelp.nrtsearch.test_utils.PortUtils;
 import com.yelp.nrtsearch.tools.cli.NrtsearchClientCommand;
@@ -35,7 +33,6 @@ import io.grpc.InsecureChannelCredentials;
 import io.grpc.ManagedChannel;
 import io.grpc.StatusRuntimeException;
 import io.grpc.TlsChannelCredentials;
-import io.grpc.TlsServerCredentials.ClientAuth;
 import io.grpc.testing.TlsTesting;
 import java.io.ByteArrayInputStream;
 import java.io.File;
@@ -44,7 +41,6 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.junit.After;
 import org.junit.ClassRule;
@@ -199,22 +195,6 @@ public class ClientTlsTest {
         trustingCa()
             .keyManager(new File(file("badclient.pem")), new File(file("badclient.key")))
             .build());
-  }
-
-  @Test
-  public void testReplicationTlsNotSupportedYet() {
-    SecurityConfig config =
-        new SecurityConfig(
-            "file",
-            Optional.empty(),
-            Optional.of(new TlsConfig("r.crt", "r.key", "ca.crt", ClientAuth.REQUIRE)),
-            Optional.empty(),
-            60,
-            false);
-    IllegalArgumentException e =
-        assertThrows(
-            IllegalArgumentException.class, () -> NrtsearchServer.createCredentialSource(config));
-    assertTrue(e.getMessage().contains("replicationTls is not supported yet"));
   }
 
   @Test

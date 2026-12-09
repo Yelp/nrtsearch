@@ -124,6 +124,7 @@ import com.yelp.nrtsearch.tools.cli.VersionProvider;
 import io.grpc.Grpc;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
+import io.grpc.ServerCredentials;
 import io.grpc.ServerInterceptors;
 import io.grpc.TlsServerCredentials;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
@@ -135,6 +136,7 @@ import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
@@ -186,7 +188,12 @@ public class NrtsearchServer {
 
     registerMetrics(globalState);
 
-    if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
+    if (configuration.getSecurityConfig().replicationTls().isPresent()) {
+      // Set before the replication server starts, since that lets indices start.
+      globalState.setReplicationChannelCredentials(
+          credentialSource.channelCredentials(Port.REPLICATION));
+      replicationServer = buildTlsReplicationServer(globalState).start();
+    } else if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
       replicationServer =
           NettyServerBuilder.forPort(configuration.getReplicationPort())
               .addService(
@@ -264,15 +271,11 @@ public class NrtsearchServer {
   }
 
   /**
-   * @return source for the client port's TLS, or null if it is plaintext, so plaintext servers run
-   *     none of this code
+   * @return source for the ports with TLS, or null if every port is plaintext, so plaintext servers
+   *     run none of this code
    */
   static CredentialSource createCredentialSource(SecurityConfig config) throws IOException {
-    // TODO: remove when the replication port supports TLS, so the setting isn't silently ignored.
-    if (config.replicationTls().isPresent()) {
-      throw new IllegalArgumentException("security.replicationTls is not supported yet");
-    }
-    if (config.tls().isEmpty()) {
+    if (config.tls().isEmpty() && config.replicationTls().isEmpty()) {
       return null;
     }
     if (!"file".equals(config.credentialSource())) {
@@ -283,6 +286,35 @@ public class NrtsearchServer {
     } catch (GeneralSecurityException e) {
       throw new IOException("Invalid TLS certificate or key", e);
     }
+  }
+
+  /** Same settings as the plaintext replication server in start(), with mTLS. */
+  private Server buildTlsReplicationServer(GlobalState globalState) {
+    ServerCredentials credentials =
+        TlsServerCredentials.newBuilder()
+            .keyManager(credentialSource.keyManager(Port.REPLICATION))
+            .trustManager(credentialSource.trustManager(Port.REPLICATION).orElseThrow())
+            .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE)
+            .build();
+    if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
+      return NettyServerBuilder.forPort(configuration.getReplicationPort(), credentials)
+          .addService(
+              new ReplicationServerImpl(globalState, configuration.getVerifyReplicationIndexId()))
+          .executor(executorFactory.getExecutor(ExecutorFactory.ExecutorType.REPLICATIONSERVER))
+          .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
+          .maxConcurrentCallsPerConnection(
+              configuration.getMaxConcurrentCallsPerConnectionForReplication())
+          .maxConnectionAge(configuration.getMaxConnectionAgeForReplication(), TimeUnit.SECONDS)
+          .maxConnectionAgeGrace(
+              configuration.getMaxConnectionAgeGraceForReplication(), TimeUnit.SECONDS)
+          .build();
+    }
+    return Grpc.newServerBuilderForPort(configuration.getReplicationPort(), credentials)
+        .addService(
+            new ReplicationServerImpl(globalState, configuration.getVerifyReplicationIndexId()))
+        .executor(executorFactory.getExecutor(ExecutorFactory.ExecutorType.REPLICATIONSERVER))
+        .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
+        .build();
   }
 
   /** Plaintext keeps the original builder; TLS only changes how the builder is created. */
@@ -323,8 +355,15 @@ public class NrtsearchServer {
     prometheusRegistry.register(RejectionCounterWrapper.rejectionCounter);
     // register bootstrap metrics
     BootstrapMetrics.register(prometheusRegistry);
+    List<Port> tlsPorts = new ArrayList<>();
     if (configuration.getSecurityConfig().tls().isPresent()) {
-      TlsMetrics.register(prometheusRegistry, credentialSource, List.of(Port.CLIENT));
+      tlsPorts.add(Port.CLIENT);
+    }
+    if (configuration.getSecurityConfig().replicationTls().isPresent()) {
+      tlsPorts.add(Port.REPLICATION);
+    }
+    if (!tlsPorts.isEmpty()) {
+      TlsMetrics.register(prometheusRegistry, credentialSource, tlsPorts);
     }
     // register nrt metrics
     NrtMetrics.register(prometheusRegistry);
