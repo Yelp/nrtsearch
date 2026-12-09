@@ -23,7 +23,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
+import com.yelp.nrtsearch.server.auth.Callers;
 import com.yelp.nrtsearch.server.config.SecurityConfig;
+import com.yelp.nrtsearch.server.config.SecurityConfig.AuthConfig;
 import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.server.security.CredentialSource.Port;
 import io.grpc.TlsServerCredentials.ClientAuth;
@@ -35,6 +37,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.GeneralSecurityException;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -155,5 +158,103 @@ public class FileCredentialSourceTest {
         new TlsConfig(
             copy("server1.pem", "tls.crt").toString(), "/no/such/key", null, ClientAuth.NONE);
     assertThrows(Exception.class, () -> new FileCredentialSource(config(tls, null)));
+  }
+
+  private static String callerYaml(String name, String apiKey) {
+    return String.join(
+        "\n",
+        "callers:",
+        "  - name: " + name,
+        "    apiKeySha256: \"" + Callers.sha256Hex(apiKey) + "\"");
+  }
+
+  private Path callersFile(String contents) throws IOException {
+    Path path = folder.getRoot().toPath().resolve("callers.yaml");
+    Files.writeString(path, contents);
+    Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+    return path;
+  }
+
+  private static SecurityConfig authConfig(Path callersFile) {
+    // allowPlaintextReplication: auth alone otherwise requires replicationTls.
+    return new SecurityConfig(
+        "file",
+        Optional.empty(),
+        Optional.empty(),
+        Optional.of(new AuthConfig(callersFile.toString(), List.of("status"))),
+        60,
+        true);
+  }
+
+  /** Mock reloader whose scheduled task the test runs directly. */
+  private static ScheduledExecutorService capturingReloader(ArgumentCaptor<Runnable> task) {
+    ScheduledExecutorService reloader = mock(ScheduledExecutorService.class);
+    doReturn(mock(ScheduledFuture.class))
+        .when(reloader)
+        .scheduleWithFixedDelay(task.capture(), eq(60L), eq(60L), eq(TimeUnit.SECONDS));
+    return reloader;
+  }
+
+  private static void touchLater(Path path) {
+    assertTrue(path.toFile().setLastModified(System.currentTimeMillis() + 10_000));
+  }
+
+  @Test
+  public void testCallersLoaded() throws Exception {
+    try (FileCredentialSource source =
+        new FileCredentialSource(authConfig(callersFile(callerYaml("app", "key-1"))))) {
+      assertEquals("app", source.callers().forApiKey("key-1").get().name());
+    }
+  }
+
+  @Test
+  public void testCallersReload() throws Exception {
+    ArgumentCaptor<Runnable> reload = ArgumentCaptor.forClass(Runnable.class);
+    Path file = callersFile(callerYaml("app", "key-1"));
+    try (FileCredentialSource source =
+        new FileCredentialSource(authConfig(file), capturingReloader(reload))) {
+      callersFile(callerYaml("app", "key-2"));
+      touchLater(file);
+      reload.getValue().run();
+      assertTrue(source.callers().forApiKey("key-1").isEmpty());
+      assertEquals("app", source.callers().forApiKey("key-2").get().name());
+    }
+  }
+
+  @Test
+  public void testBadReloadKeepsLastGoodCallers() throws Exception {
+    ArgumentCaptor<Runnable> reload = ArgumentCaptor.forClass(Runnable.class);
+    Path file = callersFile(callerYaml("app", "key-1"));
+    try (FileCredentialSource source =
+        new FileCredentialSource(authConfig(file), capturingReloader(reload))) {
+      callersFile("callers: [{name: app, unknownKey: x}]");
+      touchLater(file);
+      reload.getValue().run();
+      assertEquals("app", source.callers().forApiKey("key-1").get().name());
+    }
+  }
+
+  @Test
+  public void testInvalidCallersFailsStartup() throws Exception {
+    Path file = callersFile("callers: [{name: app}]");
+    assertThrows(IllegalArgumentException.class, () -> new FileCredentialSource(authConfig(file)));
+  }
+
+  @Test
+  public void testWorldReadableCallersRejected() throws Exception {
+    Path file = callersFile(callerYaml("app", "key-1"));
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new FileCredentialSource(authConfig(file)));
+    assertTrue(e.getMessage().contains("world-readable"));
+  }
+
+  @Test
+  public void testCallersWithoutAuth() throws Exception {
+    try (FileCredentialSource source =
+        new FileCredentialSource(config(serverTls(null, ClientAuth.NONE), null))) {
+      assertThrows(IllegalStateException.class, source::callers);
+    }
   }
 }
