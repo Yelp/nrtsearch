@@ -67,7 +67,7 @@ public class GetCurrentSearcherVersion implements Callable<Integer> {
     NrtsearchClient client = baseCmd.getClient();
     try {
       ReplicationServerClient replServerClient =
-          new ReplicationServerClient(getHostName(), getPort());
+          baseCmd.getReplicationClient(getHostName(), getPort());
       SearcherVersion searcherVersion = replServerClient.getCurrentSearcherVersion(getIndexName());
       logger.info("searcherVersion: " + searcherVersion.getVersion());
     } finally {

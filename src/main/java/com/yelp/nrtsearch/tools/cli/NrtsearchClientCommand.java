@@ -18,6 +18,8 @@ package com.yelp.nrtsearch.tools.cli;
 import com.yelp.nrtsearch.server.Version;
 import com.yelp.nrtsearch.server.grpc.ClientTlsCredentials;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
+import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
+import io.grpc.ChannelCredentials;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
@@ -128,20 +130,38 @@ public class NrtsearchClientCommand implements Runnable {
   private String tlsAuthority;
 
   public NrtsearchClient getClient() {
-    if (!tls
-        && tlsCaFile == null
-        && tlsCertFile == null
-        && tlsKeyFile == null
-        && tlsAuthority == null) {
+    if (!tlsRequested()) {
       return new NrtsearchClient(getHostname(), getPort(), getMetadata());
     }
+    return new NrtsearchClient(
+        getHostname(), getPort(), getMetadata(), tlsCredentials(), tlsAuthority);
+  }
+
+  /**
+   * Client for a node's replication port, using the same TLS flags as {@link #getClient}.
+   *
+   * @param host node host
+   * @param port node replication port
+   */
+  public ReplicationServerClient getReplicationClient(String host, int port) {
+    if (!tlsRequested()) {
+      return new ReplicationServerClient(host, port);
+    }
+    return new ReplicationServerClient(
+        host, port, false, ReplicationServerClient.NO_DEADLINE, tlsCredentials(), tlsAuthority);
+  }
+
+  private boolean tlsRequested() {
+    return tls
+        || tlsCaFile != null
+        || tlsCertFile != null
+        || tlsKeyFile != null
+        || tlsAuthority != null;
+  }
+
+  private ChannelCredentials tlsCredentials() {
     try {
-      return new NrtsearchClient(
-          getHostname(),
-          getPort(),
-          getMetadata(),
-          ClientTlsCredentials.create(tlsCaFile, tlsCertFile, tlsKeyFile),
-          tlsAuthority);
+      return ClientTlsCredentials.create(tlsCaFile, tlsCertFile, tlsKeyFile);
     } catch (IOException e) {
       throw new UncheckedIOException("Failed to read TLS files", e);
     }

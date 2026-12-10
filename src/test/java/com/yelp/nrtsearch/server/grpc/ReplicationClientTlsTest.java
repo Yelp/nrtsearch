@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.grpc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
 
 import com.google.protobuf.ByteString;
@@ -24,6 +25,8 @@ import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerClient.DiscoveryFileAndPort;
 import com.yelp.nrtsearch.server.security.CredentialSource.Port;
 import com.yelp.nrtsearch.server.security.FileCredentialSource;
+import com.yelp.nrtsearch.tools.cli.NrtsearchClientCommand;
+import com.yelp.nrtsearch.tools.cli.WriteNRTPointCommand;
 import io.grpc.Grpc;
 import io.grpc.InsecureChannelCredentials;
 import io.grpc.Server;
@@ -39,12 +42,15 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import picocli.CommandLine;
 
 /** Connects ReplicationServerClient over mTLS, with credentials from FileCredentialSource. */
 public class ReplicationClientTlsTest {
@@ -91,6 +97,13 @@ public class ReplicationClientTlsTest {
                         CopyState.newBuilder()
                             .setInfoBytes(ByteString.copyFrom(new byte[LARGE_MESSAGE_BYTES]))
                             .build());
+                    observer.onCompleted();
+                  }
+
+                  @Override
+                  public void writeNRTPoint(
+                      IndexName request, StreamObserver<SearcherVersion> observer) {
+                    observer.onNext(SearcherVersion.newBuilder().setVersion(VERSION).build());
                     observer.onCompleted();
                   }
 
@@ -185,5 +198,54 @@ public class ReplicationClientTlsTest {
         new ReplicationServerClient(
             "localhost", server.getPort(), true, 5000, source.channelCredentials(Port.REPLICATION));
     assertEquals(LARGE_MESSAGE_BYTES, client.recvCopyState("index", "id", 0).getInfoBytes().size());
+  }
+
+  private int cli(String... args) {
+    return new CommandLine(new NrtsearchClientCommand()).execute(args);
+  }
+
+  @Test
+  public void testCliOverMtls() throws IOException {
+    String port = String.valueOf(server.getPort());
+    String[] tls = {
+      "--tlsCaFile", file("ca.pem"),
+      "--tlsCertFile", file("client.pem"),
+      "--tlsKeyFile", file("client.key"),
+      "--tlsAuthority", "foo.test.google.fr"
+    };
+    for (String command : List.of("currSearcherVer", WriteNRTPointCommand.WRITE_NRT_POINT)) {
+      String[] args = {command, "-i", "index", "--host", "localhost", "-p", port};
+      assertEquals(command, 0, cli(concat(tls, args)));
+      // Plaintext is rejected by the mTLS port.
+      assertNotEquals(command, 0, cli(args));
+    }
+  }
+
+  @Test
+  public void testCliVerifiesHostname() throws IOException {
+    // Unlike node-to-node connections, the CLI checks the hostname, so localhost doesn't match
+    // server1.pem without --tlsAuthority.
+    assertNotEquals(
+        0,
+        cli(
+            "--tlsCaFile",
+            file("ca.pem"),
+            "--tlsCertFile",
+            file("client.pem"),
+            "--tlsKeyFile",
+            file("client.key"),
+            "currSearcherVer",
+            "-i",
+            "index",
+            "--host",
+            "localhost",
+            "-p",
+            String.valueOf(server.getPort())));
+  }
+
+  private static String[] concat(String[] a, String[] b) {
+    String[] result = Arrays.copyOf(a, a.length + b.length);
+    System.arraycopy(b, 0, result, a.length, b.length);
+    return result;
   }
 }

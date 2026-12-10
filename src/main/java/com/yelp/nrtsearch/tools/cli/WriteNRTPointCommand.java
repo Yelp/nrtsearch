@@ -66,7 +66,7 @@ public class WriteNRTPointCommand implements Callable<Integer> {
     NrtsearchClient client = baseCmd.getClient();
     try {
       ReplicationServerClient replicationServerClient =
-          new ReplicationServerClient(getHostName(), getPort());
+          baseCmd.getReplicationClient(getHostName(), getPort());
       SearcherVersion searcherVersion = replicationServerClient.writeNRTPoint(getIndexName());
       logger.info("didRefresh: " + searcherVersion.getDidRefresh());
       logger.info("searcherVersion: " + searcherVersion.getVersion());
