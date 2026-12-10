@@ -18,6 +18,7 @@ package com.yelp.nrtsearch.server.grpc;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
+import com.google.protobuf.ByteString;
 import com.yelp.nrtsearch.server.config.SecurityConfig;
 import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerClient.DiscoveryFileAndPort;
@@ -48,6 +49,8 @@ import org.junit.rules.TemporaryFolder;
 /** Connects ReplicationServerClient over mTLS, with credentials from FileCredentialSource. */
 public class ReplicationClientTlsTest {
   private static final long VERSION = 42;
+  // Above gRPC's 4 MB default, so this fails unless the TLS channel sets the max message size.
+  private static final int LARGE_MESSAGE_BYTES = 5 * 1024 * 1024;
 
   @Rule public final TemporaryFolder folder = new TemporaryFolder();
 
@@ -81,6 +84,16 @@ public class ReplicationClientTlsTest {
         Grpc.newServerBuilderForPort(0, credentials.build())
             .addService(
                 new ReplicationServerGrpc.ReplicationServerImplBase() {
+                  @Override
+                  public void recvCopyState(
+                      CopyStateRequest request, StreamObserver<CopyState> observer) {
+                    observer.onNext(
+                        CopyState.newBuilder()
+                            .setInfoBytes(ByteString.copyFrom(new byte[LARGE_MESSAGE_BYTES]))
+                            .build());
+                    observer.onCompleted();
+                  }
+
                   @Override
                   public void getCurrentSearcherVersion(
                       IndexName request, StreamObserver<SearcherVersion> observer) {
@@ -164,5 +177,13 @@ public class ReplicationClientTlsTest {
       assertThrows(
           IllegalArgumentException.class, () -> clientOnly.channelCredentials(Port.CLIENT));
     }
+  }
+
+  @Test
+  public void testLargeMessage() {
+    client =
+        new ReplicationServerClient(
+            "localhost", server.getPort(), true, 5000, source.channelCredentials(Port.REPLICATION));
+    assertEquals(LARGE_MESSAGE_BYTES, client.recvCopyState("index", "id", 0).getInfoBytes().size());
   }
 }
