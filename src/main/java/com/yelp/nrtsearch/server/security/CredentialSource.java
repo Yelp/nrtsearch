@@ -16,6 +16,8 @@
 package com.yelp.nrtsearch.server.security;
 
 import com.yelp.nrtsearch.server.auth.Callers;
+import io.grpc.ChannelCredentials;
+import io.grpc.TlsChannelCredentials;
 import java.io.Closeable;
 import java.util.Optional;
 import javax.net.ssl.X509ExtendedKeyManager;
@@ -50,6 +52,23 @@ public interface CredentialSource extends Closeable {
    * @throws IllegalStateException if auth is not configured
    */
   Callers callers();
+
+  /**
+   * @param port port with TLS configured
+   * @return credentials for connecting to other nodes on the port: present this node's certificate
+   *     and verify the peer with the port's trust manager
+   * @throws IllegalArgumentException if the port has no trust manager, so node-to-node connections
+   *     never fall back to the JVM's CAs
+   */
+  default ChannelCredentials channelCredentials(Port port) {
+    return TlsChannelCredentials.newBuilder()
+        .keyManager(keyManager(port))
+        .trustManager(
+            trustManager(port)
+                .orElseThrow(
+                    () -> new IllegalArgumentException("No trust manager for port: " + port)))
+        .build();
+  }
 
   /** Stops credential reloads. */
   @Override
