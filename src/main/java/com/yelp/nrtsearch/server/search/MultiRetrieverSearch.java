@@ -15,14 +15,11 @@
  */
 package com.yelp.nrtsearch.server.search;
 
-import static com.yelp.nrtsearch.server.search.KnnUtils.buildAndResolveKnnQuery;
-
 import com.yelp.nrtsearch.server.doc.DocLookup;
 import com.yelp.nrtsearch.server.doc.SharedDocContext;
 import com.yelp.nrtsearch.server.field.FieldDef;
 import com.yelp.nrtsearch.server.grpc.Blender;
 import com.yelp.nrtsearch.server.grpc.DeadlineUtils;
-import com.yelp.nrtsearch.server.grpc.KnnQuery;
 import com.yelp.nrtsearch.server.grpc.ProfileResult;
 import com.yelp.nrtsearch.server.grpc.QuerySortField;
 import com.yelp.nrtsearch.server.grpc.Retriever;
@@ -43,10 +40,8 @@ import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderCreator;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderOperation;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.score.BlendedScoreDoc;
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -58,9 +53,9 @@ import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TopDocs;
 
 /**
- * The multi-retriever path of a search: validates the request, builds its retrievers and rewrites
- * their queries, runs and blends them, then runs the aggregations (facets and collectors) against
- * the union query.
+ * The multi-retriever path of a search: validates the request and builds its retrievers, runs them
+ * (each retriever's task rewrites its query, collects its hits and runs its L1 rescorer) and blends
+ * them, then runs the aggregations (facets and collectors) against the union query.
  *
  * <p>Holds no state of its own. The shared phases of the handlers are in {@link
  * SearchExecutionUtils}.
@@ -95,7 +90,6 @@ public class MultiRetrieverSearch {
       IndexState indexState,
       ShardState shardState,
       SearchRequest searchRequest,
-      ExecutorService searchExecutor,
       SearchResponse.Diagnostics.Builder diagnostics,
       ProfileResult.Builder profileResultBuilder,
       int hitsToLog,
@@ -103,13 +97,7 @@ public class MultiRetrieverSearch {
       throws IOException, InterruptedException {
     Result multiRetrieverResult =
         executeMultiRetriever(
-            searchContext,
-            s.searcher(),
-            searchExecutor,
-            diagnostics,
-            profileResultBuilder,
-            hitsToLog,
-            handlerName);
+            searchContext, s.searcher(), diagnostics, profileResultBuilder, hitsToLog, handlerName);
     TopDocs hits = multiRetrieverResult.topDocs();
 
     DeadlineUtils.checkDeadline(
@@ -187,11 +175,97 @@ public class MultiRetrieverSearch {
     }
   }
 
+  /** What a retriever task returns. The vector total visited is only set for KNN retrievers. */
+  private record RetrieverResult(
+      TopDocs topDocs,
+      TotalHits vectorTotalVisited,
+      double rewriteTimeMs,
+      double searchTimeMs,
+      double rescoreTimeMs,
+      boolean hadTimeout,
+      boolean terminatedEarly,
+      long finishNanos) {}
+
+  /** Output of the rewrite stage of a retriever. */
+  private record RewriteOutput(double rewriteTimeMs, TotalHits vectorTotalVisited) {}
+
   /**
-   * Execute per-retriever searches in parallel, apply optional per-retriever L1 rescoring, then
-   * blend the results into a single ranked TopDocs.
+   * Rewrite the query of one retriever. For a KNN retriever the rewrite runs the vector search.
+   * Runs at the start of the task of the retriever.
    *
-   * @param searchExecutor executor to run the per-retriever searches on
+   * @throws IOException if the rewrite failed. For a KNN retriever the error names the retriever.
+   */
+  private static RewriteOutput rewriteRetriever(
+      RetrieverContext retrieverContext, IndexSearcher searcher) throws IOException {
+    try {
+      RetrieverQuery retrieverQuery = retrieverContext.getRetrieverQuery();
+      long rewriteStart = System.nanoTime();
+      Query rewrittenQuery = retrieverQuery.rewrite(searcher);
+      double rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
+      TotalHits vectorTotalVisited = null;
+      if (retrieverContext.getRetrieverType() == RetrieverContext.RetrieverType.KNN) {
+        vectorTotalVisited =
+            KnnUtils.getVectorTotalHits(retrieverQuery.getParsedQuery(), rewrittenQuery);
+      }
+      return new RewriteOutput(rewriteTimeMs, vectorTotalVisited);
+    } catch (IOException | RuntimeException e) {
+      if (retrieverContext.getRetrieverType() == RetrieverContext.RetrieverType.KNN) {
+        throw new IOException(
+            "KNN retriever '"
+                + retrieverContext.getName()
+                + "' failed to execute: "
+                + e.getMessage(),
+            e);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Search the rewritten query of one retriever, which collects its hits, then run its L1 rescorer.
+   * Runs after the rewrite of the retriever, in the same task. A failure is wrapped with the name
+   * of the retriever.
+   */
+  private static RetrieverResult searchAndRescoreRetriever(
+      RetrieverContext retrieverContext,
+      IndexSearcher searcher,
+      SearchContext searchContext,
+      RewriteOutput rewrite) {
+    try {
+      DocCollector docCollector = retrieverContext.getDocCollector();
+      long searchStart = System.nanoTime();
+      SearcherResult result =
+          searcher.search(retrieverContext.getQuery(), docCollector.getWrappedManager());
+      TopDocs topDocs = result.getTopDocs();
+      double searchTimeMs = (System.nanoTime() - searchStart) / 1_000_000.0;
+
+      double rescoreTimeMs = 0;
+      if (retrieverContext.getRescoreTask() != null) {
+        long rescoreStart = System.nanoTime();
+        topDocs = retrieverContext.getRescoreTask().rescore(topDocs, searchContext);
+        rescoreTimeMs = (System.nanoTime() - rescoreStart) / 1_000_000.0;
+        topDocs = SearchHandler.getHitsFromOffset(topDocs, 0, retrieverContext.getTopHits());
+      }
+      return new RetrieverResult(
+          topDocs,
+          rewrite.vectorTotalVisited(),
+          rewrite.rewriteTimeMs(),
+          searchTimeMs,
+          rescoreTimeMs,
+          docCollector.hadTimeout(),
+          docCollector.terminatedEarly(),
+          System.nanoTime());
+    } catch (Exception e) {
+      throw new RuntimeException(
+          "Retriever '" + retrieverContext.getName() + "' failed: " + e.getMessage(), e);
+    }
+  }
+
+  /**
+   * Execute the retrievers in parallel on the retriever pool, then blend the results into a single
+   * ranked TopDocs. The task of a retriever rewrites its query, collects its hits and applies its
+   * optional L1 rescorer.
+   *
    * @param hitsToLog number of hits to log to account for when sizing the blend window. Normally
    *     {@link SearchContext#getHitsToLog()}, but the query-then-fetch streaming search flow builds
    *     its context with an unbounded logging limit, so it passes the limit from the request
@@ -201,60 +275,36 @@ public class MultiRetrieverSearch {
   static Result executeMultiRetriever(
       SearchContext searchContext,
       IndexSearcher searcher,
-      ExecutorService searchExecutor,
       SearchResponse.Diagnostics.Builder diagnostics,
       ProfileResult.Builder profileResultBuilder,
       int hitsToLog,
       String handlerName)
-      throws InterruptedException {
+      throws IOException, InterruptedException {
     MultiRetrieverContext multiRetrieverContext = searchContext.getMultiRetrieverContext();
     LinkedHashMap<String, RetrieverContext> retrieverContexts =
         new LinkedHashMap<>(multiRetrieverContext.getRetrieverContextMap());
 
-    record RetrieverResult(
-        TopDocs topDocs,
-        double searchTimeMs,
-        double rescoreTimeMs,
-        boolean hadTimeout,
-        boolean terminatedEarly,
-        long finishNanos) {}
-
-    // KNN rewrites were submitted while building the context and already started the clock. For
-    // other requests the collection tasks submitted below are the first retriever tasks.
-    long retrievalStartNanos =
-        multiRetrieverContext.getRetrievalStartNanos().orElseGet(System::nanoTime);
-
+    // Every retriever is one task on the retriever executor: rewrite its query, collect its hits,
+    // then run its L1 rescorer. The task thread does the text rewrite and the L1 rescore itself.
+    // Lucene runs the segment level work of the KNN rewrite and of the collection on the executor
+    // of the searcher, which is the search executor, and also on the calling thread when it can. No
+    // retriever waits for the rewrite of another one. The retrieval clock starts when the first
+    // task is submitted.
+    ExecutorService retrieverExecutor =
+        searchContext.getIndexState().getGlobalState().getRetrieverExecutor();
+    long retrievalStartNanos = System.nanoTime();
     LinkedHashMap<String, Future<RetrieverResult>> retrieverFutures = new LinkedHashMap<>();
     for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
-      String name = entry.getKey();
       RetrieverContext retrieverContext = entry.getValue();
       retrieverFutures.put(
-          name,
-          searchExecutor.submit(
-              () -> {
-                DocCollector docCollector = retrieverContext.getDocCollector();
-                long searchStart = System.nanoTime();
-                SearcherResult result =
-                    searcher.search(retrieverContext.getQuery(), docCollector.getWrappedManager());
-                TopDocs topDocs = result.getTopDocs();
-                double searchTimeMs = (System.nanoTime() - searchStart) / 1_000_000.0;
-
-                double rescoreTimeMs = 0;
-                if (retrieverContext.getRescoreTask() != null) {
-                  long rescoreStart = System.nanoTime();
-                  topDocs = retrieverContext.getRescoreTask().rescore(topDocs, searchContext);
-                  rescoreTimeMs = (System.nanoTime() - rescoreStart) / 1_000_000.0;
-                  topDocs =
-                      SearchHandler.getHitsFromOffset(topDocs, 0, retrieverContext.getTopHits());
-                }
-                return new RetrieverResult(
-                    topDocs,
-                    searchTimeMs,
-                    rescoreTimeMs,
-                    docCollector.hadTimeout(),
-                    docCollector.terminatedEarly(),
-                    System.nanoTime());
-              }));
+          entry.getKey(),
+          retrieverExecutor.submit(
+              () ->
+                  searchAndRescoreRetriever(
+                      retrieverContext,
+                      searcher,
+                      searchContext,
+                      rewriteRetriever(retrieverContext, searcher))));
     }
 
     // Compute the blend window to cover rescorer windows and hits to log.
@@ -270,10 +320,11 @@ public class MultiRetrieverSearch {
     boolean anyRetrieverHadTimeout = false;
     boolean anyRetrieverTerminatedEarly = false;
     long retrievalWallNanos = 0;
-    for (Map.Entry<String, Future<RetrieverResult>> entry : retrieverFutures.entrySet()) {
+    // Wait in request order, so the order of the results does not depend on the executors
+    for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
       String name = entry.getKey();
       try {
-        RetrieverResult result = entry.getValue().get();
+        RetrieverResult result = retrieverFutures.get(name).get();
         retrieverResults.put(name, result);
         // The wall time ends when the last retriever finished, whatever order it is awaited in
         retrievalWallNanos =
@@ -282,7 +333,13 @@ public class MultiRetrieverSearch {
         anyRetrieverTerminatedEarly |= result.terminatedEarly();
       } catch (ExecutionException e) {
         Throwable cause = e.getCause() != null ? e.getCause() : e;
-        throw new RuntimeException("Retriever '" + name + "' failed: " + cause.getMessage(), cause);
+        if (cause instanceof IOException ioException) {
+          throw ioException;
+        }
+        if (cause instanceof RuntimeException runtimeException) {
+          throw runtimeException;
+        }
+        throw new RuntimeException(cause);
       }
     }
 
@@ -323,11 +380,10 @@ public class MultiRetrieverSearch {
       if (retrieverResult.rescoreTimeMs() > 0) {
         retrieverDiagBuilder.setRescoreTimeMs(retrieverResult.rescoreTimeMs());
       }
-      retrieverDiagBuilder.setRewriteTimeMs(retrieverContexts.get(name).getRewriteTimeMs());
+      retrieverDiagBuilder.setRewriteTimeMs(retrieverResult.rewriteTimeMs());
       retrieverDiagBuilder.setTotalHits(totalHits);
-      if (retrieverContexts.get(name).getVectorTotalVisited() != null) {
-        retrieverDiagBuilder.setVectorTotalVisited(
-            retrieverContexts.get(name).getVectorTotalVisited());
+      if (retrieverResult.vectorTotalVisited() != null) {
+        retrieverDiagBuilder.setVectorTotalVisited(retrieverResult.vectorTotalVisited());
       }
       retrieverDiagBuilder.setHitTimeout(retrieverResult.hadTimeout());
       retrieverDiagBuilder.setTerminatedEarly(retrieverResult.terminatedEarly());
@@ -345,6 +401,10 @@ public class MultiRetrieverSearch {
             multiRetrieverProfileBuilder
                 .getRetrieverProfileResultsOrDefault(name, ProfileResult.getDefaultInstance())
                 .toBuilder();
+        if (entry.getValue().getRetrieverType() == RetrieverContext.RetrieverType.TEXT) {
+          // The parsed query was set when the retriever was planned
+          retrieverProfile.setRewrittenQuery(entry.getValue().getRewrittenQuery().toString());
+        }
         entry.getValue().getDocCollector().maybeAddProfiling(retrieverProfile);
         multiRetrieverProfileBuilder.putRetrieverProfileResults(name, retrieverProfile.build());
       }
@@ -392,9 +452,11 @@ public class MultiRetrieverSearch {
   }
 
   /**
-   * Build every retriever of the request and rewrite its query.
+   * Build every retriever of the request. Queries are parsed, and so validated, but not rewritten:
+   * the rewrite is done by the task of the retriever in {@link #executeMultiRetriever}, so that the
+   * retrievers start together, and none waits for the rewrite of another.
    *
-   * @return context holding every retriever, with its rewritten query set
+   * @return context holding every retriever, with its parsed query set
    */
   static MultiRetrieverContext buildMultiRetrieverContext(
       SearchRequest searchRequest,
@@ -404,39 +466,17 @@ public class MultiRetrieverSearch {
       Map<String, FieldDef> queryFields,
       DocLookup docLookup,
       SharedDocContext sharedDocContext,
-      SearchResponse.Diagnostics.Builder diagnostics,
       ProfileResult.Builder profileResult)
       throws IOException {
-    ExecutorService retrieverExecutor = indexState.getGlobalState().getRetrieverExecutor();
     boolean doProfile = profileResult != null;
     MultiRetrieverContext.Builder multiRetrieverContextBuilder = MultiRetrieverContext.newBuilder();
     ProfileResult.MultiRetrieverProfileResult.Builder multiRetrieverProfileResult =
         doProfile ? ProfileResult.MultiRetrieverProfileResult.newBuilder() : null;
-
-    // Submit all KNN rewrites upfront so they run in parallel while text retrievers are processed
     IndexSearcher searcher = searcherAndTaxonomy.searcher();
-    Map<String, Future<KnnUtils.KnnResolveResult>> knnFutures = new HashMap<>();
-    // The retrieval clock starts when the first retriever task is submitted, which is here if there
-    // is a KNN retriever. Otherwise the first collection task starts it in executeMultiRetriever.
-    OptionalLong retrievalStartNanos = OptionalLong.empty();
-    for (Retriever retriever : searchRequest.getMultiRetriever().getRetrieversList()) {
-      if (retriever.getRetrieverTypeCase() == Retriever.RetrieverTypeCase.KNNRETRIEVER) {
-        if (retrievalStartNanos.isEmpty()) {
-          retrievalStartNanos = OptionalLong.of(System.nanoTime());
-        }
-        KnnQuery knnQuery = retriever.getKnnRetriever().getKnnQuery();
-        knnFutures.put(
-            retriever.getName(),
-            retrieverExecutor.submit(
-                () -> buildAndResolveKnnQuery(knnQuery, indexState, searcher)));
-      }
-    }
 
     for (Retriever retriever : searchRequest.getMultiRetriever().getRetrieversList()) {
       RetrieverQuery retrieverQuery;
       int topHits;
-      double rewriteTimeMs;
-      TotalHits vectorTotalVisited = null;
       ProfileResult.Builder retrieverProfileResult = doProfile ? ProfileResult.newBuilder() : null;
       RetrieverContext.Builder retrieverContextBuilder =
           RetrieverContext.newBuilder(retriever.getName()).boost(retriever.getBoost());
@@ -459,12 +499,9 @@ public class MultiRetrieverSearch {
                       nestedQueryPath,
                       docLookup,
                       sharedDocContext));
-          long rewriteStart = System.nanoTime();
-          Query rewritten = retrieverQuery.rewrite(searcher);
-          rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
           if (doProfile) {
+            // The rewritten query is added once the retriever has rewritten it
             retrieverProfileResult.setParsedQuery(retrieverQuery.getParsedQuery().toString());
-            retrieverProfileResult.setRewrittenQuery(rewritten.toString());
           }
           if (textRetriever.getTopHits() <= 0) {
             throw new IllegalArgumentException("TextRetriever topHits must be > 0");
@@ -473,17 +510,9 @@ public class MultiRetrieverSearch {
         }
         case KNNRETRIEVER -> {
           retrieverContextBuilder.retrieverType(RetrieverContext.RetrieverType.KNN);
-          KnnUtils.KnnResolveResult result;
-          try {
-            result = knnFutures.get(retriever.getName()).get();
-          } catch (ExecutionException | InterruptedException e) {
-            throw new IOException(
-                "KNN retriever '" + retriever.getName() + "' failed to execute: " + e.getMessage(),
-                e);
-          }
-          retrieverQuery = result.retrieverQuery();
-          rewriteTimeMs = result.rewriteTimeMs();
-          vectorTotalVisited = result.vectorTotalVisited();
+          retrieverQuery =
+              new RetrieverQuery(
+                  KnnUtils.buildKnnQuery(retriever.getKnnRetriever().getKnnQuery(), indexState));
           topHits = retriever.getKnnRetriever().getKnnQuery().getK();
         }
         default ->
@@ -491,11 +520,7 @@ public class MultiRetrieverSearch {
                 "Unsupported Retriever Type: " + retriever.getRetrieverTypeCase());
       }
 
-      retrieverContextBuilder
-          .retrieverQuery(retrieverQuery)
-          .topHits(topHits)
-          .rewriteTimeMs(rewriteTimeMs)
-          .vectorTotalVisited(vectorTotalVisited);
+      retrieverContextBuilder.retrieverQuery(retrieverQuery).topHits(topHits);
       int numHitsToCollect = computeRetrieverNumHitsToCollect(topHits, retriever);
       if (retriever.hasRescorer()) {
         retrieverContextBuilder.rescoreTask(
@@ -538,7 +563,6 @@ public class MultiRetrieverSearch {
     BlenderOperation blenderOperation =
         BlenderCreator.getInstance().getBlenderOperation(blenderProto);
     multiRetrieverContextBuilder.blenderOperation(blenderOperation).blender(blenderProto);
-    retrievalStartNanos.ifPresent(multiRetrieverContextBuilder::retrievalStartNanos);
     MultiRetrieverContext multiRetrieverContext = multiRetrieverContextBuilder.build();
     if (doProfile) {
       profileResult.setMultiRetrieverProfileResult(multiRetrieverProfileResult.build());

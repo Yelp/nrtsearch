@@ -20,7 +20,6 @@ import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderOperation;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.OptionalLong;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.Query;
@@ -29,13 +28,11 @@ public class MultiRetrieverContext {
   private final Map<String, RetrieverContext> retrieverContextMap;
   private final BlenderOperation blenderOperation;
   private final Blender blender;
-  private final OptionalLong retrievalStartNanos;
 
   private MultiRetrieverContext(Builder builder) {
     this.retrieverContextMap = Collections.unmodifiableMap(builder.retrieverContextMap);
     this.blenderOperation = builder.blenderOperation;
     this.blender = builder.blender;
-    this.retrievalStartNanos = builder.retrievalStartNanos;
   }
 
   public static Builder newBuilder() {
@@ -47,18 +44,8 @@ public class MultiRetrieverContext {
         new LinkedHashMap<>();
     private BlenderOperation blenderOperation;
     private Blender blender;
-    private OptionalLong retrievalStartNanos = OptionalLong.empty();
 
     private Builder() {}
-
-    /**
-     * Set the {@link System#nanoTime()} at which the first retriever task was submitted, if one was
-     * submitted while building the context (KNN rewrites are).
-     */
-    public Builder retrievalStartNanos(long retrievalStartNanos) {
-      this.retrievalStartNanos = OptionalLong.of(retrievalStartNanos);
-      return this;
-    }
 
     public Builder addRetrieverContext(RetrieverContext retrieverContext) {
       if (retrieverContextMap.containsKey(retrieverContext.getName())) {
@@ -115,14 +102,5 @@ public class MultiRetrieverContext {
 
   public Blender getBlender() {
     return blender;
-  }
-
-  /**
-   * {@link System#nanoTime()} at which the first retriever task was submitted while building the
-   * context, or empty if none was. The retrievers that are only submitted later, for collection,
-   * start the clock themselves.
-   */
-  public OptionalLong getRetrievalStartNanos() {
-    return retrievalStartNanos;
   }
 }

@@ -167,7 +167,6 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
               indexState,
               shardState,
               searchRequest,
-              searchExecutor,
               diagnostics,
               profileResultBuilder,
               searchContext.getHitsToLog(),

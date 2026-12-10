@@ -87,6 +87,13 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   private static final long KNN_FILTER_SLEEP_MS = 100;
 
   @Override
+  protected String getExtraConfig() {
+    // The overlap test needs the retriever pool to run two tasks at once, whatever the CPU count of
+    // the host
+    return String.join("\n", "threadPoolConfiguration:", "  retriever:", "    maxThreads: 4");
+  }
+
+  @Override
   protected List<Plugin> getPlugins(com.yelp.nrtsearch.server.config.NrtsearchConfig config) {
     return Collections.singletonList(new SlowFilterPlugin());
   }
@@ -996,6 +1003,24 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
         .build();
   }
 
+  /** Text retriever whose collection sleeps once per segment, like the slow kNN filter. */
+  private Retriever slowTextRetriever() {
+    return Retriever.newBuilder()
+        .setName("text")
+        .setTextRetriever(
+            TextRetriever.newBuilder()
+                .setQuery(
+                    Query.newBuilder()
+                        .setFunctionFilterQuery(
+                            FunctionFilterQuery.newBuilder()
+                                .setScript(
+                                    Script.newBuilder().setLang("slow_filter").setSource("sleep")))
+                        .build())
+                .setTopHits(10)
+                .build())
+        .build();
+  }
+
   private Retriever slowKnnRetriever() {
     KnnRetriever knnRetriever = knnRetriever(5).getKnnRetriever();
     return knnRetriever(5).toBuilder()
@@ -1087,7 +1112,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
       WallStats before = retrievalWallStats();
       getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10)));
       WallStats after = retrievalWallStats();
-      // With no kNN rewrite, the clock starts when the collection task is submitted
+      // The clock starts when the retriever tasks are submitted
       assertEquals(before.count() + 1, after.count());
       assertTrue(after.sum() > before.sum());
     } finally {
@@ -1105,8 +1130,8 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
               .getBlockingStub()
               .search(rrfRequest(textRetriever(10), slowKnnRetriever()));
       WallStats after = retrievalWallStats();
-      // The sleep happens in the kNN rewrite, not in the later collection, so the wall time only
-      // covers it if the clock starts when the rewrite is submitted
+      // The sleep happens in the kNN rewrite, so the wall time only covers it if the rewrite is
+      // part of the retriever task
       assertTrue(
           response
                   .getDiagnostics()
@@ -1116,6 +1141,35 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
               >= KNN_FILTER_SLEEP_MS);
       assertEquals(before.count() + 1, after.count());
       assertTrue(after.sum() - before.sum() >= KNN_FILTER_SLEEP_MS);
+    } finally {
+      setVerboseMetrics(false);
+    }
+  }
+
+  @Test
+  public void testTextRetrieverDoesNotWaitForKnnRewrite() {
+    setVerboseMetrics(true);
+    try {
+      WallStats before = retrievalWallStats();
+      SearchResponse response =
+          getGrpcServer()
+              .getBlockingStub()
+              .search(rrfRequest(slowTextRetriever(), slowKnnRetriever()));
+      WallStats after = retrievalWallStats();
+      SearchResponse.Diagnostics.MultiRetrieverDiagnostics diagnostics =
+          response.getDiagnostics().getMultiRetrieverDiagnostics();
+      double knnRewriteMs = diagnostics.getRetrieverDiagnosticsOrThrow("knn").getRewriteTimeMs();
+      double textCollectMs = diagnostics.getRetrieverDiagnosticsOrThrow("text").getSearchTimeMs();
+      assertTrue(knnRewriteMs >= KNN_FILTER_SLEEP_MS);
+      assertTrue(textCollectMs >= KNN_FILTER_SLEEP_MS);
+
+      // If the text collection waited for the kNN rewrite, the retrieval would take the sum of the
+      // two. Running in parallel, it takes about the longer of them.
+      double wallMs = after.sum() - before.sum();
+      double shorterMs = Math.min(knnRewriteMs, textCollectMs);
+      assertTrue(
+          "wall " + wallMs + "ms, kNN rewrite " + knnRewriteMs + "ms, text " + textCollectMs + "ms",
+          wallMs < knnRewriteMs + textCollectMs - shorterMs / 2);
     } finally {
       setVerboseMetrics(false);
     }

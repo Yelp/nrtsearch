@@ -23,7 +23,6 @@ import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.query.MinThresholdQuery;
 import com.yelp.nrtsearch.server.query.QueryNodeMapper;
 import com.yelp.nrtsearch.server.query.vector.WithVectorTotalHits;
-import com.yelp.nrtsearch.server.search.multiretriever.RetrieverQuery;
 import java.io.IOException;
 import org.apache.lucene.search.BoostQuery;
 import org.apache.lucene.search.IndexSearcher;
@@ -34,7 +33,21 @@ import org.apache.lucene.search.join.BitSetProducer;
 import org.apache.lucene.search.join.QueryBitSetProducer;
 import org.apache.lucene.search.join.ToChildBlockJoinQuery;
 
+/**
+ * Helpers for KNN queries. The methods fall into two groups, by the request path that uses them:
+ *
+ * <ul>
+ *   <li>Shared by the plain path and the multi-retriever path: {@link #buildKnnQuery} and {@link
+ *       #getVectorTotalHits}.
+ *   <li>Plain path, which handles {@code SearchRequest.knn}: {@link #resolveKnnQueryAndBoost}.
+ * </ul>
+ *
+ * <p>The multi-retriever path rewrites a KNN retriever query like any other retriever query, and
+ * only reads the total hits of the vector search from the result.
+ */
 public class KnnUtils {
+  // ---- Plain path (SearchRequest.knn) ----
+
   /**
    * Resolve (execute) the knn query and apply the boost. Resolving the query produces a new query
    * that matches the vector top hits. The boost is applied to this new query.
@@ -78,13 +91,19 @@ public class KnnUtils {
     }
   }
 
+  // ---- Shared by both paths ----
+
   /**
-   * Get the total hits of the vector search of a rewritten KNN query.
+   * Get the total hits of the vector search of a rewritten KNN query. For an HNSW search this is
+   * the number of vectors it visited. The query must have been rewritten, which runs the vector
+   * search.
    *
+   * @param knnQuery the knn query that was rewritten, before the rewrite
+   * @param rewrittenQuery the result of the rewrite
    * @return total hits, or null if the query does not report them
    * @throws IllegalStateException if the query should report them but does not
    */
-  private static com.yelp.nrtsearch.server.grpc.TotalHits getVectorTotalHits(
+  public static com.yelp.nrtsearch.server.grpc.TotalHits getVectorTotalHits(
       Query knnQuery, Query rewrittenQuery) {
     Query vectorQuery = knnQuery;
     if (vectorQuery instanceof MinThresholdQuery minThresholdQuery) {
@@ -110,42 +129,6 @@ public class KnnUtils {
                 vectorTotalHits.relation().name()))
         .setValue(vectorTotalHits.value())
         .build();
-  }
-
-  /**
-   * Result of building and resolving a KNN query, holding the retriever query (parsed knn query and
-   * its rewritten, resolved query), the time the rewrite took, and the total hits of the vector
-   * search.
-   */
-  public record KnnResolveResult(
-      RetrieverQuery retrieverQuery,
-      double rewriteTimeMs,
-      com.yelp.nrtsearch.server.grpc.TotalHits vectorTotalVisited) {}
-
-  /**
-   * Build and resolve (execute) a KNN query, timing its rewrite. No boost is applied — the
-   * retriever boost is stored in RetrieverContext and applied by the blender. Intended to be
-   * submitted to a dedicated executor so multiple KNN retrievers can run in parallel without using
-   * the search executor.
-   *
-   * @param knnQuery knn query definition
-   * @param indexState index state
-   * @param indexSearcher index searcher
-   * @return retriever query with its rewritten query set, and the time the rewrite took
-   * @throws IOException if query rewrite fails
-   */
-  public static KnnResolveResult buildAndResolveKnnQuery(
-      KnnQuery knnQuery, IndexState indexState, IndexSearcher indexSearcher) throws IOException {
-    RetrieverQuery retrieverQuery = new RetrieverQuery(buildKnnQuery(knnQuery, indexState));
-
-    long rewriteStart = System.nanoTime();
-    // Rewriting the query executes the vector search using the executor from the index searcher
-    Query rewrittenQuery = retrieverQuery.rewrite(indexSearcher);
-    double rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
-    return new KnnResolveResult(
-        retrieverQuery,
-        rewriteTimeMs,
-        getVectorTotalHits(retrieverQuery.getParsedQuery(), rewrittenQuery));
   }
 
   /**
