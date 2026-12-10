@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
+import javax.security.auth.x500.X500Principal;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -100,7 +101,7 @@ public final class Callers {
       if (caller.apiKeySha256() != null) {
         putUnique(byKey, caller.apiKeySha256(), caller, "apiKeySha256");
       } else {
-        putUnique(bySubject, caller.certSubject(), caller, "certSubject");
+        putUnique(bySubject, normalizeSubject(caller.certSubject()), caller, "certSubject");
       }
     }
     byApiKeySha256 = Map.copyOf(byKey);
@@ -212,7 +213,22 @@ public final class Callers {
    * @return matching caller, or empty
    */
   public Optional<Caller> forCertSubject(String certSubject) {
-    return Optional.ofNullable(byCertSubject.get(certSubject));
+    return Optional.ofNullable(byCertSubject.get(normalizeSubject(certSubject)));
+  }
+
+  /**
+   * Distinguished names are compared in canonical form, so {@code CN=a, O=b} matches {@code
+   * cn=a,o=b}. Anything that isn't a DN, such as a DNS or URI SAN, is compared as written.
+   */
+  static String normalizeSubject(String subject) {
+    if (!subject.contains("=")) {
+      return subject;
+    }
+    try {
+      return new X500Principal(subject).getName(X500Principal.CANONICAL);
+    } catch (IllegalArgumentException e) {
+      return subject;
+    }
   }
 
   /**
