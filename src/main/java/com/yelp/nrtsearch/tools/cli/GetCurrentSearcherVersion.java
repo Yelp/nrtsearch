@@ -62,12 +62,18 @@ public class GetCurrentSearcherVersion implements Callable<Integer> {
     return Integer.parseInt(port);
   }
 
+  @CommandLine.Option(
+      names = {"--replicationTls"},
+      description =
+          "Connect to the replication port over TLS, with the files from the --tls* flags")
+  private boolean replicationTls;
+
   @Override
   public Integer call() throws Exception {
     NrtsearchClient client = baseCmd.getClient();
     try {
       ReplicationServerClient replServerClient =
-          baseCmd.getReplicationClient(getHostName(), getPort());
+          baseCmd.getReplicationClient(getHostName(), getPort(), replicationTls);
       SearcherVersion searcherVersion = replServerClient.getCurrentSearcherVersion(getIndexName());
       logger.info("searcherVersion: " + searcherVersion.getVersion());
     } finally {

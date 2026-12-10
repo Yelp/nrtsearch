@@ -138,13 +138,15 @@ public class NrtsearchClientCommand implements Runnable {
   }
 
   /**
-   * Client for a node's replication port, using the same TLS flags as {@link #getClient}.
+   * Client for a node's replication port. The replication port has its own TLS setting, so TLS is
+   * used only when the command asks for it, with the files from the {@code --tls*} flags.
    *
    * @param host node host
    * @param port node replication port
+   * @param useTls whether the replication port uses TLS
    */
-  public ReplicationServerClient getReplicationClient(String host, int port) {
-    if (!tlsRequested()) {
+  public ReplicationServerClient getReplicationClient(String host, int port, boolean useTls) {
+    if (!useTls) {
       return new ReplicationServerClient(host, port);
     }
     return new ReplicationServerClient(

@@ -29,6 +29,7 @@ import com.yelp.nrtsearch.tools.cli.NrtsearchClientCommand;
 import com.yelp.nrtsearch.tools.cli.WriteNRTPointCommand;
 import io.grpc.Grpc;
 import io.grpc.InsecureChannelCredentials;
+import io.grpc.InsecureServerCredentials;
 import io.grpc.Server;
 import io.grpc.StatusRuntimeException;
 import io.grpc.TlsChannelCredentials;
@@ -214,10 +215,14 @@ public class ReplicationClientTlsTest {
       "--tlsAuthority", "foo.test.google.fr"
     };
     for (String command : List.of("currSearcherVer", WriteNRTPointCommand.WRITE_NRT_POINT)) {
-      String[] args = {command, "-i", "index", "--host", "localhost", "-p", port};
+      String[] args = {
+        command, "--replicationTls", "-i", "index", "--host", "localhost", "-p", port
+      };
       assertEquals(command, 0, cli(concat(tls, args)));
-      // Plaintext is rejected by the mTLS port.
-      assertNotEquals(command, 0, cli(args));
+      // Without --replicationTls the replication connection is plaintext, which this port rejects.
+      String[] plaintext = {command, "-i", "index", "--host", "localhost", "-p", port};
+      assertNotEquals(command, 0, cli(concat(tls, plaintext)));
+      assertNotEquals(command, 0, cli(plaintext));
     }
   }
 
@@ -235,6 +240,7 @@ public class ReplicationClientTlsTest {
             "--tlsKeyFile",
             file("client.key"),
             "currSearcherVer",
+            "--replicationTls",
             "-i",
             "index",
             "--host",
@@ -247,5 +253,43 @@ public class ReplicationClientTlsTest {
     String[] result = Arrays.copyOf(a, a.length + b.length);
     System.arraycopy(b, 0, result, a.length, b.length);
     return result;
+  }
+
+  @Test
+  public void testCliTlsFlagsKeepReplicationPlaintext() throws IOException {
+    // Client-port TLS flags alone must not switch a plaintext replication port to TLS.
+    Server plaintext =
+        Grpc.newServerBuilderForPort(0, InsecureServerCredentials.create())
+            .addService(
+                new ReplicationServerGrpc.ReplicationServerImplBase() {
+                  @Override
+                  public void getCurrentSearcherVersion(
+                      IndexName request, StreamObserver<SearcherVersion> observer) {
+                    observer.onNext(SearcherVersion.newBuilder().setVersion(VERSION).build());
+                    observer.onCompleted();
+                  }
+                })
+            .build()
+            .start();
+    try {
+      assertEquals(
+          0,
+          cli(
+              "--tlsCaFile",
+              file("ca.pem"),
+              "--tlsCertFile",
+              file("client.pem"),
+              "--tlsKeyFile",
+              file("client.key"),
+              "currSearcherVer",
+              "-i",
+              "index",
+              "--host",
+              "localhost",
+              "-p",
+              String.valueOf(plaintext.getPort())));
+    } finally {
+      plaintext.shutdownNow();
+    }
   }
 }
