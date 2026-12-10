@@ -311,31 +311,24 @@ public class MultiRetrieverSearch {
     for (Map.Entry<String, RetrieverResult> entry : retrieverResults.entrySet()) {
       String name = entry.getKey();
       RetrieverResult retrieverResult = entry.getValue();
-      RetrieverContext.RetrieverType type = retrieverContexts.get(name).getRetrieverType();
       org.apache.lucene.search.TotalHits luceneTotalHits = retrieverResult.topDocs().totalHits;
       TotalHits totalHits =
           TotalHits.newBuilder()
               .setRelation(TotalHits.Relation.valueOf(luceneTotalHits.relation().name()))
               .setValue(luceneTotalHits.value())
               .build();
-      SearchResponse.Diagnostics.RetrieverDiagnostics.Builder retrieverDiagBuilder;
-      if (type == RetrieverContext.RetrieverType.KNN) {
-        // Preserve vectorDiagnostics already set by SearchRequestProcessor, then add timing
-        retrieverDiagBuilder =
-            multiRetrieverDiagnosticsBuilder
-                .getRetrieverDiagnosticsOrDefault(
-                    name, SearchResponse.Diagnostics.RetrieverDiagnostics.getDefaultInstance())
-                .toBuilder()
-                .setSearchTimeMs(retrieverResult.searchTimeMs());
-      } else {
-        retrieverDiagBuilder =
-            SearchResponse.Diagnostics.RetrieverDiagnostics.newBuilder()
-                .setSearchTimeMs(retrieverResult.searchTimeMs());
-      }
+      SearchResponse.Diagnostics.RetrieverDiagnostics.Builder retrieverDiagBuilder =
+          SearchResponse.Diagnostics.RetrieverDiagnostics.newBuilder()
+              .setSearchTimeMs(retrieverResult.searchTimeMs());
       if (retrieverResult.rescoreTimeMs() > 0) {
         retrieverDiagBuilder.setRescoreTimeMs(retrieverResult.rescoreTimeMs());
       }
+      retrieverDiagBuilder.setRewriteTimeMs(retrieverContexts.get(name).getRewriteTimeMs());
       retrieverDiagBuilder.setTotalHits(totalHits);
+      if (retrieverContexts.get(name).getVectorTotalVisited() != null) {
+        retrieverDiagBuilder.setVectorTotalVisited(
+            retrieverContexts.get(name).getVectorTotalVisited());
+      }
       retrieverDiagBuilder.setHitTimeout(retrieverResult.hadTimeout());
       retrieverDiagBuilder.setTerminatedEarly(retrieverResult.terminatedEarly());
       multiRetrieverDiagnosticsBuilder.putRetrieverDiagnostics(name, retrieverDiagBuilder.build());
@@ -419,8 +412,6 @@ public class MultiRetrieverSearch {
     MultiRetrieverContext.Builder multiRetrieverContextBuilder = MultiRetrieverContext.newBuilder();
     ProfileResult.MultiRetrieverProfileResult.Builder multiRetrieverProfileResult =
         doProfile ? ProfileResult.MultiRetrieverProfileResult.newBuilder() : null;
-    SearchResponse.Diagnostics.MultiRetrieverDiagnostics.Builder multiRetrieverDiagnostics =
-        SearchResponse.Diagnostics.MultiRetrieverDiagnostics.newBuilder();
 
     // Submit all KNN rewrites upfront so they run in parallel while text retrievers are processed
     IndexSearcher searcher = searcherAndTaxonomy.searcher();
@@ -444,6 +435,8 @@ public class MultiRetrieverSearch {
     for (Retriever retriever : searchRequest.getMultiRetriever().getRetrieversList()) {
       RetrieverQuery retrieverQuery;
       int topHits;
+      double rewriteTimeMs;
+      TotalHits vectorTotalVisited = null;
       ProfileResult.Builder retrieverProfileResult = doProfile ? ProfileResult.newBuilder() : null;
       RetrieverContext.Builder retrieverContextBuilder =
           RetrieverContext.newBuilder(retriever.getName()).boost(retriever.getBoost());
@@ -466,7 +459,9 @@ public class MultiRetrieverSearch {
                       nestedQueryPath,
                       docLookup,
                       sharedDocContext));
+          long rewriteStart = System.nanoTime();
           Query rewritten = retrieverQuery.rewrite(searcher);
+          rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
           if (doProfile) {
             retrieverProfileResult.setParsedQuery(retrieverQuery.getParsedQuery().toString());
             retrieverProfileResult.setRewrittenQuery(rewritten.toString());
@@ -487,11 +482,8 @@ public class MultiRetrieverSearch {
                 e);
           }
           retrieverQuery = result.retrieverQuery();
-          multiRetrieverDiagnostics.putRetrieverDiagnostics(
-              retriever.getName(),
-              SearchResponse.Diagnostics.RetrieverDiagnostics.newBuilder()
-                  .setVectorDiagnostics(result.vectorDiagnostics())
-                  .build());
+          rewriteTimeMs = result.rewriteTimeMs();
+          vectorTotalVisited = result.vectorTotalVisited();
           topHits = retriever.getKnnRetriever().getKnnQuery().getK();
         }
         default ->
@@ -499,7 +491,11 @@ public class MultiRetrieverSearch {
                 "Unsupported Retriever Type: " + retriever.getRetrieverTypeCase());
       }
 
-      retrieverContextBuilder.retrieverQuery(retrieverQuery).topHits(topHits);
+      retrieverContextBuilder
+          .retrieverQuery(retrieverQuery)
+          .topHits(topHits)
+          .rewriteTimeMs(rewriteTimeMs)
+          .vectorTotalVisited(vectorTotalVisited);
       int numHitsToCollect = computeRetrieverNumHitsToCollect(topHits, retriever);
       if (retriever.hasRescorer()) {
         retrieverContextBuilder.rescoreTask(
@@ -544,7 +540,6 @@ public class MultiRetrieverSearch {
     multiRetrieverContextBuilder.blenderOperation(blenderOperation).blender(blenderProto);
     retrievalStartNanos.ifPresent(multiRetrieverContextBuilder::retrievalStartNanos);
     MultiRetrieverContext multiRetrieverContext = multiRetrieverContextBuilder.build();
-    diagnostics.setMultiRetrieverDiagnostics(multiRetrieverDiagnostics);
     if (doProfile) {
       profileResult.setMultiRetrieverProfileResult(multiRetrieverProfileResult.build());
     }
