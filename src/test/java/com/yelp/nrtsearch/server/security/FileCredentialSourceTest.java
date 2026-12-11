@@ -257,4 +257,30 @@ public class FileCredentialSourceTest {
       assertThrows(IllegalStateException.class, source::callers);
     }
   }
+
+  private void assertKeyFormatRejected(String header, String expectedHint) throws Exception {
+    TlsConfig tls = serverTls(null, ClientAuth.NONE);
+    Files.writeString(Path.of(tls.keyFile()), "-----BEGIN " + header + "-----\nAAAA\n");
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> new FileCredentialSource(config(tls, null)));
+    assertTrue(e.getMessage(), e.getMessage().contains(tls.keyFile()));
+    assertTrue(e.getMessage(), e.getMessage().contains(expectedHint));
+  }
+
+  @Test
+  public void testPkcs1RsaKeyRejectedWithHint() throws Exception {
+    assertKeyFormatRejected("RSA PRIVATE KEY", "openssl pkcs8 -topk8 -nocrypt");
+    assertKeyFormatRejected("RSA PRIVATE KEY", "privateKey.encoding: PKCS8");
+  }
+
+  @Test
+  public void testSec1EcKeyRejectedWithHint() throws Exception {
+    assertKeyFormatRejected("EC PRIVATE KEY", "openssl pkcs8 -topk8 -nocrypt");
+  }
+
+  @Test
+  public void testEncryptedKeyRejectedWithHint() throws Exception {
+    assertKeyFormatRejected("ENCRYPTED PRIVATE KEY", "decrypt it");
+  }
 }
