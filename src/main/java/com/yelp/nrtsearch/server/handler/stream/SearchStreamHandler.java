@@ -273,7 +273,6 @@ public class SearchStreamHandler
               indexState,
               shardState,
               searchRequest,
-              searchExecutor,
               diagnostics,
               profileResultBuilder,
               state.requestHitsToLog,
