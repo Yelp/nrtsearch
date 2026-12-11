@@ -61,12 +61,18 @@ public class WriteNRTPointCommand implements Callable<Integer> {
     return Integer.parseInt(port);
   }
 
+  @CommandLine.Option(
+      names = {"--replicationTls"},
+      description =
+          "Connect to the replication port over TLS, with the files from the --tls* flags")
+  private boolean replicationTls;
+
   @Override
   public Integer call() throws Exception {
     NrtsearchClient client = baseCmd.getClient();
     try {
       ReplicationServerClient replicationServerClient =
-          new ReplicationServerClient(getHostName(), getPort());
+          baseCmd.getReplicationClient(getHostName(), getPort(), replicationTls);
       SearcherVersion searcherVersion = replicationServerClient.writeNRTPoint(getIndexName());
       logger.info("didRefresh: " + searcherVersion.getDidRefresh());
       logger.info("searcherVersion: " + searcherVersion.getVersion());

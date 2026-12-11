@@ -184,15 +184,42 @@ public class ReplicationServerClient implements Closeable {
       boolean useKeepAlive,
       long deadlineMs,
       ChannelCredentials credentials) {
-    this(createTlsChannel(host, port, useKeepAlive, credentials), host, port, "", deadlineMs);
+    this(host, port, useKeepAlive, deadlineMs, credentials, null);
+  }
+
+  /**
+   * Like the TLS constructor above, for clients that verify the server's hostname.
+   *
+   * @param authority name to verify in the server certificate, or null to use {@code host}
+   */
+  public ReplicationServerClient(
+      String host,
+      int port,
+      boolean useKeepAlive,
+      long deadlineMs,
+      ChannelCredentials credentials,
+      String authority) {
+    this(
+        createTlsChannel(host, port, useKeepAlive, credentials, authority),
+        host,
+        port,
+        "",
+        deadlineMs);
   }
 
   // Same settings as createManagedChannel, kept separate so the plaintext path stays unchanged.
   private static ManagedChannel createTlsChannel(
-      String host, int port, boolean useKeepAlive, ChannelCredentials credentials) {
+      String host,
+      int port,
+      boolean useKeepAlive,
+      ChannelCredentials credentials,
+      String authority) {
     ManagedChannelBuilder<?> managedChannelBuilder =
         Grpc.newChannelBuilderForAddress(host, port, credentials)
             .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE);
+    if (authority != null) {
+      managedChannelBuilder.overrideAuthority(authority);
+    }
     setKeepAlive(managedChannelBuilder, useKeepAlive);
     return managedChannelBuilder.build();
   }
