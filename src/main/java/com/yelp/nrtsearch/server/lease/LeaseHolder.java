@@ -21,8 +21,7 @@ import java.util.Objects;
 /**
  * Identity and address of a process that holds or wants to hold the Primary lease.
  *
- * @param id process id, the configured {@code nodeName}; shown by the holder lookup. Lease safety
- *     doesn't depend on it being unique
+ * @param id the configured {@code nodeName}; lease safety doesn't depend on it being unique
  * @param host host name other processes use to reach this one
  * @param port gRPC port for client requests
  * @param replicationPort gRPC port for replication requests
@@ -32,8 +31,8 @@ public record LeaseHolder(String id, String host, int port, int replicationPort)
   public LeaseHolder {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(host, "host");
-    if (id.isEmpty()) {
-      throw new IllegalArgumentException("Lease holder id must be non-empty");
+    if (id.isBlank()) {
+      throw new IllegalArgumentException("Lease holder id must not be blank");
     }
   }
 

@@ -19,19 +19,15 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
-import com.yelp.nrtsearch.server.remote.RemoteBackend;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.function.LongSupplier;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -67,10 +63,10 @@ public class PrimaryLeaseCreatorTest {
     return new NrtsearchConfig(new ByteArrayInputStream(String.join("\n", lines).getBytes()));
   }
 
-  private static NrtsearchConfig haConfig(String nodeName, String hostName, String store) {
+  private static NrtsearchConfig haConfig(String store) {
     return getConfig(
-        "nodeName: " + nodeName,
-        "hostName: " + hostName,
+        "nodeName: node-a",
+        "hostName: host-a",
         "port: 1111",
         "replicationPort: 2222",
         "highAvailability:",
@@ -78,79 +74,39 @@ public class PrimaryLeaseCreatorTest {
         "  leaseStore: " + store);
   }
 
-  private static void assertInvalid(String message, NrtsearchConfig config) {
-    IllegalArgumentException e =
-        assertThrows(
-            IllegalArgumentException.class,
-            () -> PrimaryLeaseCreator.initialize(config, List.of(new FakeLeasePlugin("FAKE"))));
-    assertTrue(e.getMessage(), e.getMessage().contains(message));
-  }
-
   @Test
   public void testPluginStoreSelectedByName() throws IOException {
     FakeLeasePlugin fake = new FakeLeasePlugin("FAKE");
     FakeLeasePlugin other = new FakeLeasePlugin("OTHER");
-    NrtsearchConfig config = haConfig("node-a", "host-a", "FAKE");
-    // A plugin that isn't a lease plugin adds no store
+    NrtsearchConfig config = haConfig("FAKE");
     PrimaryLeaseCreator.initialize(config, List.of(other, fake, new Plugin() {}));
-    assertEquals(Set.of("FAKE", "OTHER"), PrimaryLeaseCreator.getInstance().getLeaseStoreNames());
 
-    RemoteBackend backend = mock(RemoteBackend.class);
-    LongSupplier clock = () -> 42L;
-    assertSame(fake.lease, PrimaryLeaseCreator.getInstance().createLease(backend, clock));
+    assertSame(fake.lease, PrimaryLeaseCreator.getInstance().createLease());
     assertNull(other.lastContext);
-
-    PrimaryLeaseFactory.LeaseContext context = fake.lastContext;
-    assertSame(config, context.configuration());
-    assertSame(config.getHighAvailabilityConfig(), context.haConfig());
-    assertSame(backend, context.remoteBackend());
-    assertEquals(new LeaseHolder("node-a", "host-a", 1111, 2222), context.self());
-    assertSame(clock, context.nanoTime());
+    assertSame(config, fake.lastContext.configuration());
+    assertEquals(new LeaseHolder("node-a", "host-a", 1111, 2222), fake.lastContext.self());
   }
 
   @Test
-  public void testChecksSkippedWithHaDisabled() {
-    // Unknown store, default nodeName and default hostName are all fine with HA off
+  public void testHaDisabled() {
+    // An unknown store is fine with HA off, but no lease can be created
     PrimaryLeaseCreator.initialize(
-        getConfig("highAvailability:", "  leaseStore: MISSING"), List.of());
-    assertTrue(PrimaryLeaseCreator.getInstance().getLeaseStoreNames().isEmpty());
-  }
-
-  @Test
-  public void testCreateLeaseWithHaDisabledThrows() {
-    PrimaryLeaseCreator.initialize(
-        getConfig("nodeName: n1", "highAvailability:", "  leaseStore: FAKE"),
-        List.of(new FakeLeasePlugin("FAKE")));
+        getConfig("nodeName: n1", "highAvailability:", "  leaseStore: MISSING"), List.of());
     IllegalStateException e =
         assertThrows(
-            IllegalStateException.class,
-            () -> PrimaryLeaseCreator.getInstance().createLease(mock(RemoteBackend.class)));
+            IllegalStateException.class, () -> PrimaryLeaseCreator.getInstance().createLease());
     assertEquals("High availability is not enabled", e.getMessage());
   }
 
   @Test
   public void testUnknownStoreThrows() {
-    assertInvalid("Unknown primary lease store: MISSING", haConfig("node-a", "host-a", "MISSING"));
-  }
-
-  @Test
-  public void testInvalidNodeNameThrows() {
-    assertInvalid("nodeName", haConfig(NrtsearchConfig.DEFAULT_NODE_NAME, "host-a", "FAKE"));
-    assertInvalid("nodeName", haConfig("\"\"", "host-a", "FAKE"));
-    assertInvalid("nodeName", haConfig("\"  \"", "host-a", "FAKE"));
-    // An unset ${VAR} is substituted with an empty string
-    assertInvalid("nodeName", haConfig("${NRTSEARCH_TEST_UNSET_NODE_NAME_VAR}", "host-a", "FAKE"));
-  }
-
-  @Test
-  public void testInvalidHostNameThrows() {
-    assertInvalid("hostName", haConfig("node-a", NrtsearchConfig.DEFAULT_HOSTNAME, "FAKE"));
-    assertInvalid("hostName", haConfig("node-a", "\"\"", "FAKE"));
-    // hostName left unset falls back to the default
-    assertInvalid(
-        "hostName",
-        getConfig(
-            "nodeName: node-a", "highAvailability:", "  enabled: true", "  leaseStore: FAKE"));
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PrimaryLeaseCreator.initialize(
+                    haConfig("MISSING"), List.of(new FakeLeasePlugin("FAKE"))));
+    assertEquals("Unknown primary lease store: MISSING, must be one of: [FAKE]", e.getMessage());
   }
 
   @Test

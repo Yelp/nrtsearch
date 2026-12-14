@@ -49,10 +49,10 @@ public class NrtsearchConfig {
       Paths.get(DEFAULT_USER_DIR.toString(), "default_index");
   private static final String DEFAULT_BUCKET_NAME = "DEFAULT_REMOTE_BUCKET";
   static final int DEFAULT_MAX_S3_CLIENT_RETRIES = 20;
-  public static final String DEFAULT_HOSTNAME = "localhost";
+  private static final String DEFAULT_HOSTNAME = "localhost";
   private static final int DEFAULT_PORT = 50051;
   private static final int DEFAULT_REPLICATION_PORT = 50052;
-  public static final String DEFAULT_NODE_NAME = "main";
+  private static final String DEFAULT_NODE_NAME = "main";
   // buckets represent number of requests completed in "less than" seconds
   private static final double[] DEFAULT_METRICS_BUCKETS =
       new double[] {.005, .01, .025, .05, .075, .1, .25, .5, .75, 1, 2.5, 5, 7.5, 10};
@@ -210,6 +210,9 @@ public class NrtsearchConfig {
     isolatedReplicaConfig = IsolatedReplicaConfig.fromConfig(configReader);
     securityConfig = SecurityConfig.fromConfig(configReader);
     highAvailabilityConfig = HighAvailabilityConfig.fromConfig(configReader);
+    if (highAvailabilityConfig.isEnabled()) {
+      checkHighAvailabilityIdentity(nodeName, hostName);
+    }
 
     List<String> indicesWithOverrides = configReader.getKeysOrEmpty("indexLiveSettingsOverrides");
     Map<String, IndexLiveSettings> liveSettingsMap = new HashMap<>();
@@ -451,6 +454,27 @@ public class NrtsearchConfig {
 
   public HighAvailabilityConfig getHighAvailabilityConfig() {
     return highAvailabilityConfig;
+  }
+
+  /**
+   * With high availability on, other processes find this one by its nodeName and hostName, so
+   * neither may be blank (an unset {@code ${VAR}} is blank) or the default.
+   */
+  private static void checkHighAvailabilityIdentity(String nodeName, String hostName) {
+    if (nodeName.isBlank() || DEFAULT_NODE_NAME.equals(nodeName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a nodeName unique to each process; it must not be blank"
+              + " or the default \""
+              + DEFAULT_NODE_NAME
+              + "\"");
+    }
+    if (hostName.isBlank() || DEFAULT_HOSTNAME.equals(hostName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a hostName other processes can reach; it must not be"
+              + " blank or the default \""
+              + DEFAULT_HOSTNAME
+              + "\"");
+    }
   }
 
   /**

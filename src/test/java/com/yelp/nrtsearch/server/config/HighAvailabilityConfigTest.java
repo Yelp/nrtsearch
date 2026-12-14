@@ -85,7 +85,7 @@ public class HighAvailabilityConfigTest {
     NrtsearchConfig config =
         new NrtsearchConfig(
             new ByteArrayInputStream(
-                "nodeName: n1\nhighAvailability:\n  enabled: true\n".getBytes()));
+                "nodeName: n1\nhostName: host-a\nhighAvailability:\n  enabled: true\n".getBytes()));
     assertTrue(config.getHighAvailabilityConfig().isEnabled());
   }
 

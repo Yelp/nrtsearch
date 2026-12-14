@@ -17,6 +17,8 @@ package com.yelp.nrtsearch.server.lease;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.cfg.CoercionAction;
@@ -27,10 +29,12 @@ import java.io.IOException;
 /**
  * Contents of the Primary lease.
  *
- * <p>{@code holder}, {@code epoch} and {@code sequence} are required when parsing, so a truncated
- * or empty object fails instead of reading as a free lease at epoch 0. A free lease is written with
- * {@code "holder": null}. Numbers must be JSON integers: null, strings and decimals are rejected
- * rather than turned into 0 or truncated.
+ * <p>{@code holder}, {@code epoch} and {@code sequence} are required, and {@code epoch} and {@code
+ * sequence} must be integers, so a damaged record fails to parse instead of reading as a free lease
+ * at epoch 0. A free lease has {@code "holder": null}.
+ *
+ * <p>All other fields, including ones added later, must be optional so that different versions can
+ * read each other's records during a rolling deploy.
  *
  * @param holder current holder, or null if the lease is free
  * @param epoch increases by one on every takeover; the holder uses it as its PrimaryGen
@@ -39,8 +43,8 @@ import java.io.IOException;
  */
 public record LeaseRecord(
     @JsonProperty(required = true) LeaseHolder holder,
-    @JsonProperty(required = true) long epoch,
-    @JsonProperty(required = true) long sequence,
+    @JsonProperty(required = true) @JsonSetter(nulls = Nulls.FAIL) long epoch,
+    @JsonProperty(required = true) @JsonSetter(nulls = Nulls.FAIL) long sequence,
     long updatedAtMs) {
 
   private static final ObjectMapper OBJECT_MAPPER = createObjectMapper();
@@ -49,7 +53,6 @@ public record LeaseRecord(
     ObjectMapper mapper =
         new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-            .configure(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, true)
             .configure(DeserializationFeature.ACCEPT_FLOAT_AS_INT, false);
     mapper
         .coercionConfigFor(LogicalType.Integer)

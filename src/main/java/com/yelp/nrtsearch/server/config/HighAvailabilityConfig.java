@@ -21,17 +21,14 @@ import java.util.Objects;
  * Config for high availability indexing. When enabled, several Primary-capable processes run per
  * service and a lease decides which one acts as Primary.
  *
- * <p>Timing rules, enforced at construction:
+ * <p>Timing rules, checked whenever the config is loaded:
  *
  * <ul>
- *   <li>{@code leaseRenewalDeadlineMs >= 2 * leaseRenewalIntervalMs}, so the holder gets at least
- *       two renewal attempts before its deadline and one slow renewal can't cause a false failover.
- *   <li>{@code leaseRenewalDeadlineMs + clockMarginMs < leaseDurationMs}. The holder stops writing
- *       at its renewal deadline, and a candidate only takes the lease after seeing it unchanged for
- *       the lease duration, so the old holder has always stopped before a new one starts.
+ *   <li>{@code leaseRenewalDeadlineMs >= 2 * leaseRenewalIntervalMs}, so one slow renewal can't
+ *       cause a failover.
+ *   <li>{@code leaseRenewalDeadlineMs + clockMarginMs < leaseDurationMs}, so the old holder stops
+ *       writing before a new one can take over.
  * </ul>
- *
- * <p>These checks run whenever the config is loaded.
  */
 public class HighAvailabilityConfig {
   public static final String CONFIG_PREFIX = "highAvailability.";
@@ -80,9 +77,8 @@ public class HighAvailabilityConfig {
    * @param leaseRenewalDeadlineMs how long the holder may keep writing without a successful
    *     renewal, counted from when the renewal was sent
    * @param leaseDurationMs how long a candidate must see the lease unchanged before taking it
-   * @param clockMarginMs safety margin between the renewal deadline and the lease duration. It
-   *     covers monotonic clock-rate drift between hosts, how late a candidate polls, and process
-   *     pauses (for example GC). It is not for wall-clock skew: no wall clocks are compared
+   * @param clockMarginMs safety margin between the renewal deadline and the lease duration, for
+   *     clocks on different hosts running at slightly different speeds
    * @param candidatePollIntervalMs how often a candidate checks whether it can take the lease
    * @throws IllegalArgumentException if any value is out of range or the timing rule is broken
    */
@@ -105,8 +101,7 @@ public class HighAvailabilityConfig {
       throw new IllegalArgumentException(
           "clockMarginMs must be non-negative, got: " + clockMarginMs);
     }
-    // Both rules are written so they can't overflow: deadline / 2 < interval is exactly
-    // deadline < 2 * interval for positive longs, and duration - deadline is never negative here
+    // Written so large values can't overflow
     if (leaseRenewalDeadlineMs / 2 < leaseRenewalIntervalMs) {
       throw new IllegalArgumentException(
           String.format(
@@ -171,8 +166,7 @@ public class HighAvailabilityConfig {
   }
 
   /**
-   * @return safety margin between the renewal deadline and the lease duration, in ms; covers
-   *     clock-rate drift, poll lag and process pauses, not wall-clock skew
+   * @return safety margin between the renewal deadline and the lease duration, in ms
    */
   public long getClockMarginMs() {
     return clockMarginMs;

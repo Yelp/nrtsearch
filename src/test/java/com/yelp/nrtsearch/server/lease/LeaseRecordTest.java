@@ -52,10 +52,18 @@ public class LeaseRecordTest {
 
   @Test
   public void testUnknownFieldsIgnored() throws IOException {
+    // A record written by a newer version, with extra fields
     String json =
         "{\"holder\":{\"id\":\"node-1\",\"host\":\"host-1\",\"port\":9000,\"replicationPort\":9001,"
-            + "\"zone\":\"a\"},\"epoch\":2,\"sequence\":3,\"updatedAtMs\":4,\"futureField\":true}";
+            + "\"zone\":\"a\"},\"epoch\":2,\"sequence\":3,\"updatedAtMs\":4,\"futureCount\":5}";
     assertEquals(new LeaseRecord(HOLDER, 2, 3, 4), parse(json));
+  }
+
+  @Test
+  public void testOptionalFieldsMayBeMissing() throws IOException {
+    // A record written by an older version, without optional fields
+    assertEquals(
+        LeaseRecord.freeLease(2, 3, 0), parse("{\"holder\":null,\"epoch\":2,\"sequence\":3}"));
   }
 
   @Test
@@ -84,7 +92,7 @@ public class LeaseRecordTest {
 
   @Test
   public void testHolderValidation() {
-    assertThrows(IllegalArgumentException.class, () -> new LeaseHolder("", "h", 1, 2));
+    assertThrows(IllegalArgumentException.class, () -> new LeaseHolder(" ", "h", 1, 2));
     assertThrows(NullPointerException.class, () -> new LeaseHolder(null, "h", 1, 2));
     assertThrows(NullPointerException.class, () -> new LeaseHolder("id", null, 1, 2));
   }

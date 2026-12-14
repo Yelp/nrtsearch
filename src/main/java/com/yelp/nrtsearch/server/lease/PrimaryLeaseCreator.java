@@ -15,18 +15,13 @@
  */
 package com.yelp.nrtsearch.server.lease;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.yelp.nrtsearch.server.config.HighAvailabilityConfig;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
-import com.yelp.nrtsearch.server.remote.RemoteBackend;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.function.LongSupplier;
 
 /**
  * Registry for {@link PrimaryLeaseFactory} implementations, keyed by lease store name. Plugins
@@ -51,49 +46,20 @@ public class PrimaryLeaseCreator {
   }
 
   /**
-   * @return names of all registered lease stores
-   */
-  public Set<String> getLeaseStoreNames() {
-    return Set.copyOf(factories.keySet());
-  }
-
-  /**
    * Create the lease for this server, using the store named by {@code highAvailability.leaseStore}.
    *
-   * @param remoteBackend remote backend of this server
    * @return new lease
    * @throws IllegalStateException if high availability is disabled
    * @throws IOException if the lease store can't be set up
    */
-  public PrimaryLease createLease(RemoteBackend remoteBackend) throws IOException {
-    return createLease(remoteBackend, System::nanoTime);
-  }
-
-  /**
-   * Create the lease with the given monotonic clock, so tests can control time.
-   *
-   * @param remoteBackend remote backend of this server
-   * @param nanoTime monotonic clock in nanoseconds
-   * @return new lease
-   * @throws IllegalStateException if high availability is disabled
-   * @throws IOException if the lease store can't be set up
-   */
-  @VisibleForTesting
-  public PrimaryLease createLease(RemoteBackend remoteBackend, LongSupplier nanoTime)
-      throws IOException {
-    Objects.requireNonNull(nanoTime);
+  public PrimaryLease createLease() throws IOException {
     HighAvailabilityConfig haConfig = configuration.getHighAvailabilityConfig();
     if (!haConfig.isEnabled()) {
       throw new IllegalStateException("High availability is not enabled");
     }
     PrimaryLeaseFactory factory = getFactory(haConfig.getLeaseStore());
     return factory.create(
-        new PrimaryLeaseFactory.LeaseContext(
-            configuration,
-            haConfig,
-            remoteBackend,
-            LeaseHolder.fromConfig(configuration),
-            nanoTime));
+        new PrimaryLeaseFactory.LeaseContext(configuration, LeaseHolder.fromConfig(configuration)));
   }
 
   private PrimaryLeaseFactory getFactory(String name) {
@@ -107,19 +73,11 @@ public class PrimaryLeaseCreator {
 
   /**
    * Initialize the singleton instance. Registers lease stores from {@link PrimaryLeasePlugin}s. If
-   * high availability is enabled, also checks that:
-   *
-   * <ul>
-   *   <li>the configured lease store exists;
-   *   <li>{@code nodeName}, the lease holder id, is not blank (an unset {@code ${VAR}} gives an
-   *       empty string) and not the default;
-   *   <li>{@code hostName} is not blank and not the default {@code localhost}, since the holder
-   *       lookup publishes this address to other processes.
-   * </ul>
+   * high availability is enabled, also checks that the configured lease store exists.
    *
    * @param configuration server configuration
    * @param plugins list of loaded plugins
-   * @throws IllegalArgumentException if high availability is enabled and misconfigured
+   * @throws IllegalArgumentException if high availability is enabled and the lease store is unknown
    */
   public static void initialize(NrtsearchConfig configuration, Iterable<Plugin> plugins) {
     PrimaryLeaseCreator creator = new PrimaryLeaseCreator(configuration);
@@ -131,26 +89,6 @@ public class PrimaryLeaseCreator {
     HighAvailabilityConfig haConfig = configuration.getHighAvailabilityConfig();
     if (haConfig.isEnabled()) {
       creator.getFactory(haConfig.getLeaseStore());
-      String nodeName = configuration.getNodeName();
-      if (nodeName == null
-          || nodeName.isBlank()
-          || NrtsearchConfig.DEFAULT_NODE_NAME.equals(nodeName)) {
-        throw new IllegalArgumentException(
-            "High availability requires a nodeName unique to each process; it must not be blank"
-                + " or the default \""
-                + NrtsearchConfig.DEFAULT_NODE_NAME
-                + "\"");
-      }
-      String hostName = configuration.getHostName();
-      if (hostName == null
-          || hostName.isBlank()
-          || NrtsearchConfig.DEFAULT_HOSTNAME.equals(hostName)) {
-        throw new IllegalArgumentException(
-            "High availability requires a hostName other processes can reach; it must not be"
-                + " blank or the default \""
-                + NrtsearchConfig.DEFAULT_HOSTNAME
-                + "\"");
-      }
     }
     instance = creator;
   }

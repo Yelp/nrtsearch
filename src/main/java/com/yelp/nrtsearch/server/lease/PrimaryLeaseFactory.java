@@ -15,11 +15,8 @@
  */
 package com.yelp.nrtsearch.server.lease;
 
-import com.yelp.nrtsearch.server.config.HighAvailabilityConfig;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
-import com.yelp.nrtsearch.server.remote.RemoteBackend;
 import java.io.IOException;
-import java.util.function.LongSupplier;
 
 /**
  * Creates a {@link PrimaryLease} for a lease store. Registered by name in {@link
@@ -31,19 +28,11 @@ public interface PrimaryLeaseFactory {
   /**
    * Everything a lease store needs to create a lease.
    *
-   * @param configuration server configuration
-   * @param haConfig high availability configuration
-   * @param remoteBackend remote backend of this server
+   * @param configuration server configuration, including {@link
+   *     NrtsearchConfig#getHighAvailabilityConfig()}
    * @param self identity of this process
-   * @param nanoTime monotonic clock in nanoseconds, used for expiry and the renewal deadline; the
-   *     server passes {@code System::nanoTime}, tests pass a fake clock so they don't sleep
    */
-  record LeaseContext(
-      NrtsearchConfig configuration,
-      HighAvailabilityConfig haConfig,
-      RemoteBackend remoteBackend,
-      LeaseHolder self,
-      LongSupplier nanoTime) {}
+  record LeaseContext(NrtsearchConfig configuration, LeaseHolder self) {}
 
   /**
    * Create the lease for this service.

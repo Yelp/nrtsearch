@@ -56,9 +56,9 @@ public interface PrimaryLease {
   Optional<LeaseRecord> read() throws IOException;
 
   /**
-   * Try to take the lease. Succeeds only if the lease is free, or has expired as defined above.
-   * Creates the lease, free, if it doesn't exist yet. On success the new epoch is {@code max(stored
-   * epoch, minEpoch) + 1}.
+   * Try to take the lease. Succeeds only if the lease is free, or has expired as defined above. If
+   * the lease doesn't exist yet, it is created and taken in the same call. On success the new epoch
+   * is {@code max(stored epoch, minEpoch) + 1}, or {@code minEpoch + 1} for a new lease.
    *
    * @param minEpoch the new epoch must be greater than this value, for example the PrimaryGen
    *     already stored in the remote backend
