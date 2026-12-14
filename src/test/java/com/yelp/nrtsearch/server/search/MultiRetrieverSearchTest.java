@@ -102,7 +102,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   static class SlowFilterPlugin extends Plugin implements ScriptPlugin {
     @Override
     public Iterable<ScriptEngine> getScriptEngines(List<ScriptContext<?>> contexts) {
-      return Collections.singletonList(new SlowFilterEngine());
+      return List.of(new SlowFilterEngine(), new FailingFilterEngine());
     }
   }
 
@@ -146,6 +146,36 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
           return 1.0;
         }
       };
+    }
+  }
+
+  /** Provides a filter and score script that always fails, to fail a retriever. */
+  static class FailingFilterEngine implements ScriptEngine {
+    @Override
+    public String getLang() {
+      return "failing_filter";
+    }
+
+    @Override
+    public <T> T compile(String source, ScriptContext<T> context) {
+      ScoreScript.Factory factory = FailingFilterFactory::new;
+      return context.factoryClazz.cast(factory);
+    }
+  }
+
+  static class FailingFilterFactory extends ScoreScript.SegmentFactory {
+    FailingFilterFactory(ScriptFactoryContext factoryContext) {
+      super(factoryContext);
+    }
+
+    @Override
+    public boolean needs_score() {
+      return false;
+    }
+
+    @Override
+    public DoubleValues newInstance(LeafReaderContext ctx, DoubleValues scores) {
+      throw new IllegalStateException("injected failure");
     }
   }
 
@@ -1022,6 +1052,11 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   }
 
   private Retriever slowKnnRetriever() {
+    return knnRetrieverWithFilter("slow_filter", "sleep");
+  }
+
+  /** KNN retriever whose filter is a script of the given language, run in the kNN rewrite. */
+  private Retriever knnRetrieverWithFilter(String lang, String source) {
     KnnRetriever knnRetriever = knnRetriever(5).getKnnRetriever();
     return knnRetriever(5).toBuilder()
         .setKnnRetriever(
@@ -1033,11 +1068,71 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
                                 .setFunctionFilterQuery(
                                     FunctionFilterQuery.newBuilder()
                                         .setScript(
-                                            Script.newBuilder()
-                                                .setLang("slow_filter")
-                                                .setSource("sleep")))
+                                            Script.newBuilder().setLang(lang).setSource(source)))
                                 .build())))
         .build();
+  }
+
+  /** Text retriever whose collection runs a script that fails, like a script that throws. */
+  private Retriever failingTextRetriever() {
+    return Retriever.newBuilder()
+        .setName("text")
+        .setTextRetriever(
+            TextRetriever.newBuilder()
+                .setQuery(
+                    Query.newBuilder()
+                        .setFunctionFilterQuery(
+                            FunctionFilterQuery.newBuilder()
+                                .setScript(
+                                    Script.newBuilder()
+                                        .setLang("failing_filter")
+                                        .setSource("fail")))
+                        .build())
+                .setTopHits(10)
+                .build())
+        .build();
+  }
+
+  /** Text retriever whose L1 rescorer runs a script that fails. */
+  private Retriever failingL1TextRetriever() {
+    Rescorer failingRescorer =
+        Rescorer.newBuilder()
+            .setName("l1_fail")
+            .setWindowSize(10)
+            .setQueryRescorer(
+                QueryRescorer.newBuilder()
+                    .setQueryWeight(0.0f)
+                    .setRescoreQueryWeight(1.0f)
+                    .setRescoreQuery(
+                        Query.newBuilder()
+                            .setFunctionScoreQuery(
+                                FunctionScoreQuery.newBuilder()
+                                    .setScript(
+                                        Script.newBuilder()
+                                            .setLang("failing_filter")
+                                            .setSource("fail"))))
+                    .build())
+            .build();
+    return textRetriever(10).toBuilder().setRescorer(failingRescorer).build();
+  }
+
+  @Test
+  public void testKnnRetrieverFailureNamesRetriever() {
+    assertSearchError(
+        rrfRequest(textRetriever(10), knnRetrieverWithFilter("failing_filter", "fail")),
+        "Retriever 'knn' failed");
+  }
+
+  @Test
+  public void testTextRetrieverSearchFailureNamesRetriever() {
+    assertSearchError(
+        rrfRequest(failingTextRetriever(), knnRetriever(5)), "Retriever 'text' failed");
+  }
+
+  @Test
+  public void testTextRetrieverL1FailureNamesRetriever() {
+    assertSearchError(
+        rrfRequest(failingL1TextRetriever(), knnRetriever(5)), "Retriever 'text' failed");
   }
 
   @Test

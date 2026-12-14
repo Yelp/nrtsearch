@@ -91,8 +91,6 @@ public class KnnUtils {
     }
   }
 
-  // ---- Shared by both paths ----
-
   /**
    * Get the total hits of the vector search of a rewritten KNN query. For an HNSW search this is
    * the number of vectors it visited. The query must have been rewritten, which runs the vector

@@ -190,75 +190,76 @@ public class MultiRetrieverSearch {
   private record RewriteOutput(double rewriteTimeMs, TotalHits vectorTotalVisited) {}
 
   /**
-   * Rewrite the query of one retriever. For a KNN retriever the rewrite runs the vector search.
-   * Runs at the start of the task of the retriever.
-   *
-   * @throws IOException if the rewrite failed. For a KNN retriever the error names the retriever.
+   * Run the task of one retriever: rewrite its query, search the rewritten query, then run its L1
+   * rescorer. This is the only place where a failure of a retriever is wrapped, so every error
+   * names the retriever. An {@link IOException} stays an {@link IOException}, and any other failure
+   * stays a {@link RuntimeException}.
    */
+  private static RetrieverResult runRetriever(
+      RetrieverContext retrieverContext, IndexSearcher searcher, SearchContext searchContext)
+      throws IOException {
+    try {
+      RewriteOutput rewrite = rewriteRetriever(retrieverContext, searcher);
+      return searchAndRescoreRetriever(retrieverContext, searcher, searchContext, rewrite);
+    } catch (IOException e) {
+      throw new IOException(retrieverFailureMessage(retrieverContext, e), e);
+    } catch (RuntimeException e) {
+      throw new RuntimeException(retrieverFailureMessage(retrieverContext, e), e);
+    }
+  }
+
+  private static String retrieverFailureMessage(RetrieverContext retrieverContext, Exception e) {
+    return "Retriever '" + retrieverContext.getName() + "' failed: " + e.getMessage();
+  }
+
+  /** Rewrite the query of one retriever. For a KNN retriever the rewrite runs the vector search. */
   private static RewriteOutput rewriteRetriever(
       RetrieverContext retrieverContext, IndexSearcher searcher) throws IOException {
-    try {
-      RetrieverQuery retrieverQuery = retrieverContext.getRetrieverQuery();
-      long rewriteStart = System.nanoTime();
-      Query rewrittenQuery = retrieverQuery.rewrite(searcher);
-      double rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
-      TotalHits vectorTotalVisited = null;
-      if (retrieverContext.getRetrieverType() == RetrieverContext.RetrieverType.KNN) {
-        vectorTotalVisited =
-            KnnUtils.getVectorTotalHits(retrieverQuery.getParsedQuery(), rewrittenQuery);
-      }
-      return new RewriteOutput(rewriteTimeMs, vectorTotalVisited);
-    } catch (IOException | RuntimeException e) {
-      if (retrieverContext.getRetrieverType() == RetrieverContext.RetrieverType.KNN) {
-        throw new IOException(
-            "KNN retriever '"
-                + retrieverContext.getName()
-                + "' failed to execute: "
-                + e.getMessage(),
-            e);
-      }
-      throw e;
+    RetrieverQuery retrieverQuery = retrieverContext.getRetrieverQuery();
+    long rewriteStart = System.nanoTime();
+    Query rewrittenQuery = retrieverQuery.rewrite(searcher);
+    double rewriteTimeMs = (System.nanoTime() - rewriteStart) / 1_000_000.0;
+    TotalHits vectorTotalVisited = null;
+    if (retrieverContext.getRetrieverType() == RetrieverContext.RetrieverType.KNN) {
+      vectorTotalVisited =
+          KnnUtils.getVectorTotalHits(retrieverQuery.getParsedQuery(), rewrittenQuery);
     }
+    return new RewriteOutput(rewriteTimeMs, vectorTotalVisited);
   }
 
   /**
    * Search the rewritten query of one retriever, which collects its hits, then run its L1 rescorer.
-   * Runs after the rewrite of the retriever, in the same task. A failure is wrapped with the name
-   * of the retriever.
+   * Runs after the rewrite of the retriever, in the same task.
    */
   private static RetrieverResult searchAndRescoreRetriever(
       RetrieverContext retrieverContext,
       IndexSearcher searcher,
       SearchContext searchContext,
-      RewriteOutput rewrite) {
-    try {
-      DocCollector docCollector = retrieverContext.getDocCollector();
-      long searchStart = System.nanoTime();
-      SearcherResult result =
-          searcher.search(retrieverContext.getQuery(), docCollector.getWrappedManager());
-      TopDocs topDocs = result.getTopDocs();
-      double searchTimeMs = (System.nanoTime() - searchStart) / 1_000_000.0;
+      RewriteOutput rewrite)
+      throws IOException {
+    DocCollector docCollector = retrieverContext.getDocCollector();
+    long searchStart = System.nanoTime();
+    SearcherResult result =
+        searcher.search(retrieverContext.getQuery(), docCollector.getWrappedManager());
+    TopDocs topDocs = result.getTopDocs();
+    double searchTimeMs = (System.nanoTime() - searchStart) / 1_000_000.0;
 
-      double rescoreTimeMs = 0;
-      if (retrieverContext.getRescoreTask() != null) {
-        long rescoreStart = System.nanoTime();
-        topDocs = retrieverContext.getRescoreTask().rescore(topDocs, searchContext);
-        rescoreTimeMs = (System.nanoTime() - rescoreStart) / 1_000_000.0;
-        topDocs = SearchHandler.getHitsFromOffset(topDocs, 0, retrieverContext.getTopHits());
-      }
-      return new RetrieverResult(
-          topDocs,
-          rewrite.vectorTotalVisited(),
-          rewrite.rewriteTimeMs(),
-          searchTimeMs,
-          rescoreTimeMs,
-          docCollector.hadTimeout(),
-          docCollector.terminatedEarly(),
-          System.nanoTime());
-    } catch (Exception e) {
-      throw new RuntimeException(
-          "Retriever '" + retrieverContext.getName() + "' failed: " + e.getMessage(), e);
+    double rescoreTimeMs = 0;
+    if (retrieverContext.getRescoreTask() != null) {
+      long rescoreStart = System.nanoTime();
+      topDocs = retrieverContext.getRescoreTask().rescore(topDocs, searchContext);
+      rescoreTimeMs = (System.nanoTime() - rescoreStart) / 1_000_000.0;
+      topDocs = SearchHandler.getHitsFromOffset(topDocs, 0, retrieverContext.getTopHits());
     }
+    return new RetrieverResult(
+        topDocs,
+        rewrite.vectorTotalVisited(),
+        rewrite.rewriteTimeMs(),
+        searchTimeMs,
+        rescoreTimeMs,
+        docCollector.hadTimeout(),
+        docCollector.terminatedEarly(),
+        System.nanoTime());
   }
 
   /**
@@ -298,13 +299,7 @@ public class MultiRetrieverSearch {
       RetrieverContext retrieverContext = entry.getValue();
       retrieverFutures.put(
           entry.getKey(),
-          retrieverExecutor.submit(
-              () ->
-                  searchAndRescoreRetriever(
-                      retrieverContext,
-                      searcher,
-                      searchContext,
-                      rewriteRetriever(retrieverContext, searcher))));
+          retrieverExecutor.submit(() -> runRetriever(retrieverContext, searcher, searchContext)));
     }
 
     // Compute the blend window to cover rescorer windows and hits to log.
@@ -321,25 +316,35 @@ public class MultiRetrieverSearch {
     boolean anyRetrieverTerminatedEarly = false;
     long retrievalWallNanos = 0;
     // Wait in request order, so the order of the results does not depend on the executors
-    for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
-      String name = entry.getKey();
-      try {
-        RetrieverResult result = retrieverFutures.get(name).get();
-        retrieverResults.put(name, result);
-        // The wall time ends when the last retriever finished, whatever order it is awaited in
-        retrievalWallNanos =
-            Math.max(retrievalWallNanos, result.finishNanos() - retrievalStartNanos);
-        anyRetrieverHadTimeout |= result.hadTimeout();
-        anyRetrieverTerminatedEarly |= result.terminatedEarly();
-      } catch (ExecutionException e) {
-        Throwable cause = e.getCause() != null ? e.getCause() : e;
-        if (cause instanceof IOException ioException) {
-          throw ioException;
+    boolean allRetrieversAwaited = false;
+    try {
+      for (Map.Entry<String, Future<RetrieverResult>> entry : retrieverFutures.entrySet()) {
+        String name = entry.getKey();
+        try {
+          RetrieverResult result = entry.getValue().get();
+          retrieverResults.put(name, result);
+          // The wall time ends when the last retriever finished, whatever order it is awaited in
+          retrievalWallNanos =
+              Math.max(retrievalWallNanos, result.finishNanos() - retrievalStartNanos);
+          anyRetrieverHadTimeout |= result.hadTimeout();
+          anyRetrieverTerminatedEarly |= result.terminatedEarly();
+        } catch (ExecutionException e) {
+          Throwable cause = e.getCause() != null ? e.getCause() : e;
+          if (cause instanceof IOException ioException) {
+            throw ioException;
+          }
+          if (cause instanceof RuntimeException runtimeException) {
+            throw runtimeException;
+          }
+          throw new RuntimeException(cause);
         }
-        if (cause instanceof RuntimeException runtimeException) {
-          throw runtimeException;
-        }
-        throw new RuntimeException(cause);
+      }
+      allRetrieversAwaited = true;
+    } finally {
+      if (!allRetrieversAwaited) {
+        // A retriever failed or the wait was interrupted. Cancel the others, so the queued ones do
+        // not run and the running ones stop, instead of finishing for a response nobody gets.
+        retrieverFutures.values().forEach(future -> future.cancel(true));
       }
     }
 
