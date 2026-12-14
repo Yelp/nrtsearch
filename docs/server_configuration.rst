@@ -556,7 +556,7 @@ Example server configuration
 
    * - warmingStrategy
      - str
-     - Source of the queries replayed when ``warmOnStartup`` is true. ``S3`` replays the corpus backed up by ``backupWarmingQueries``. ``SCHEMA`` generates queries from the index schema, using values and value ranges sampled from the index (text values are read from random documents, so common values are used as often as they occur): term, term set and range queries over every searchable field (through a nested query for fields of nested documents), two and three field filters with varying topHits and retrieved doc values fields, facet requests over faceted fields, and kNN queries over vector fields. When the index has the fields for them, half of the queries are structured: boolean queries with MUST, SHOULD, MUST_NOT and exists clauses and several clauses in one nested query, sorts by doc values fields, match, match phrase and multi match queries on TEXT fields, geo radius, bounding box and point in polygon queries with distance sort, script virtual fields (``painless`` when the plugin is installed, ``js`` otherwise), and terms collectors, with up to 500 hits, capped by ``maxQueryTopHits``. Nothing is downloaded from S3. Generated scripts warm the script engine, but not the compilation of the scripts live queries use. ``SCHEMA`` does not generate rescorer or plugin queries, so it does not warm model inference. Falls back to ``S3`` if no queries can be generated. ``PEER`` replays the warming corpus of a running replica of the same index, fetched over the replication port with ``getWarmingQueries``, and falls back to ``peerFallbackStrategy`` if no replica provides queries. ``TEMPLATE`` generates queries from the templates of a few real queries, see ``templateSeedQueries``. ``NONE`` is only valid as ``peerFallbackStrategy``.
+     - Source of the queries replayed when ``warmOnStartup`` is true. ``S3`` replays the corpus backed up by ``backupWarmingQueries``. ``SCHEMA`` generates queries from the index schema, using values and value ranges sampled from the index (text values are read from random documents, so common values are used as often as they occur): term, term set and range queries over every searchable field (through a nested query for fields of nested documents), two and three field filters with varying topHits and retrieved doc values fields, facet requests over faceted fields, and kNN queries over vector fields. When the index has the fields for them, half of the queries are structured: boolean queries with MUST, SHOULD, MUST_NOT and exists clauses and several clauses in one nested query, sorts by doc values fields, match, match phrase and multi match queries on TEXT fields, geo radius, bounding box and point in polygon queries with distance sort, script virtual fields (``painless`` when the plugin is installed, ``js`` otherwise), and terms collectors, with up to 500 hits, capped by ``maxQueryTopHits``. Nothing is downloaded from S3. Generated scripts warm the script engine, but not the compilation of the scripts live queries use. ``SCHEMA`` does not generate rescorer or plugin queries, so it does not warm model inference. Falls back to ``S3`` if no queries can be generated. ``TEMPLATE`` generates queries from the templates of a few real queries, see ``templateSeedQueries``.
      - S3
 
    * - schemaWarmingQueries
@@ -624,39 +624,9 @@ Example server configuration
      - Share of the ``TEMPLATE`` strategy's generated queries that get schema driven parts blended in, over the fields the template library uses: the template query kept as a MUST clause with a selective FILTER clause added, more retrieved doc values fields, or both. Scoring, sort, collectors and rescorers are unchanged. 0 for none.
      - 0
 
-   * - peerFallbackStrategy
-     - str
-     - Strategy used by ``PEER`` warming when no replica provides queries: ``S3``, ``SCHEMA`` or ``NONE`` (no warming). Each startup with ``PEER`` is counted in ``nrt_warming_peer_fetch_count`` with outcome ``success`` or ``fallback``.
-     - S3
-
-   * - peerMinQueries
-     - int
-     - A replica only provides its corpus to ``PEER`` warming if it holds at least this many queries. The corpus is the replica's sampled queries, padded with downloaded queries when ``padWithDownloadedRequests`` is true. 0 disables the check.
-     - 100
-
-   * - peerMinUptimeMinutes
-     - int
-     - A replica only provides its corpus to ``PEER`` warming if it has been running at least this many minutes, so that its sample reflects live traffic. 0 disables the check.
-     - 10
-
-   * - peerMaxBytes
-     - long
-     - Maximum size of the corpus fetched from a replica. The sending replica stops before the query that would exceed it, so only whole queries are sent. 0 disables the limit.
-     - 67108864 (64 MB)
-
-   * - peerTimeoutMs
-     - int
-     - Deadline for fetching the corpus from one replica. The corpus is fetched completely before replay starts, so this does not limit the replay. 0 disables the deadline.
-     - 30000
-
-   * - peerMaxCandidates
-     - int
-     - Maximum number of replicas to try. Replicas are listed by the primary in the order they connected, so the longest connected replicas are tried first, and this replica is skipped.
-     - 3
-
    * - templateSeedQueries
      - int
-     - Number of real queries the ``TEMPLATE`` warming strategy learns templates from, taken from a running replica's corpus (as with ``PEER``), or from the S3 corpus if no replica provides one. ``TEMPLATE`` keeps each template's structure (query tree, scripts, sort, nested paths, collectors, top hits) and its constant values, and generates ``schemaWarmingQueries`` new queries. Values of index fields are filled from the documents the seed queries return, which are run first with the template fields as retrieve fields. Fields with at most 10 distinct seed values, and values that are not field values (range bounds, radius, script params), keep values from the seed queries. Seeds and generated queries pass the warming query filters. Falls back to ``SCHEMA`` if there are no seeds or no queries can be generated.
+     - Number of real queries the ``TEMPLATE`` warming strategy learns templates from, taken from the S3 corpus. ``TEMPLATE`` keeps each template's structure (query tree, scripts, sort, nested paths, collectors, top hits) and its constant values, and generates ``schemaWarmingQueries`` new queries. Values of index fields are filled from the documents the seed queries return, which are run first with the template fields as retrieve fields. Fields with at most 10 distinct seed values, and values that are not field values (range bounds, radius, script params), keep values from the seed queries. Seeds and generated queries pass the warming query filters. Falls back to ``SCHEMA`` if there are no seeds or no queries can be generated.
      - 100
 
    * - templateSchemaQueries
