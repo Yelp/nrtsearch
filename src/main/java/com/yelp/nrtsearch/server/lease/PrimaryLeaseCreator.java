@@ -23,26 +23,24 @@ import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 
-/**
- * Registry for {@link PrimaryLeaseFactory} implementations, keyed by lease store name. Plugins
- * implementing {@link PrimaryLeasePlugin} register stores.
- */
+/** Registry of lease stores provided by {@link PrimaryLeasePlugin}s, keyed by store name. */
 public class PrimaryLeaseCreator {
 
   private static PrimaryLeaseCreator instance;
 
   private final NrtsearchConfig configuration;
-  private final Map<String, PrimaryLeaseFactory> factories = new HashMap<>();
+  private final Map<String, PrimaryLeasePlugin> stores = new HashMap<>();
 
   private PrimaryLeaseCreator(NrtsearchConfig configuration) {
     this.configuration = configuration;
   }
 
-  private void register(String name, PrimaryLeaseFactory factory) {
-    if (factories.containsKey(name)) {
+  private void register(PrimaryLeasePlugin plugin) {
+    String name = plugin.getLeaseStoreName();
+    if (stores.containsKey(name)) {
       throw new IllegalArgumentException("Primary lease store " + name + " already exists");
     }
-    factories.put(name, factory);
+    stores.put(name, plugin);
   }
 
   /**
@@ -57,18 +55,17 @@ public class PrimaryLeaseCreator {
     if (!haConfig.isEnabled()) {
       throw new IllegalStateException("High availability is not enabled");
     }
-    PrimaryLeaseFactory factory = getFactory(haConfig.getLeaseStore());
-    return factory.create(
-        new PrimaryLeaseFactory.LeaseContext(configuration, LeaseHolder.fromConfig(configuration)));
+    return getStore(haConfig.getLeaseStore())
+        .createPrimaryLease(new LeaseContext(configuration, LeaseHolder.fromConfig(configuration)));
   }
 
-  private PrimaryLeaseFactory getFactory(String name) {
-    PrimaryLeaseFactory factory = factories.get(name);
-    if (factory == null) {
+  private PrimaryLeasePlugin getStore(String name) {
+    PrimaryLeasePlugin store = stores.get(name);
+    if (store == null) {
       throw new IllegalArgumentException(
-          "Unknown primary lease store: " + name + ", must be one of: " + factories.keySet());
+          "Unknown primary lease store: " + name + ", must be one of: " + stores.keySet());
     }
-    return factory;
+    return store;
   }
 
   /**
@@ -83,12 +80,12 @@ public class PrimaryLeaseCreator {
     PrimaryLeaseCreator creator = new PrimaryLeaseCreator(configuration);
     for (Plugin plugin : plugins) {
       if (plugin instanceof PrimaryLeasePlugin leasePlugin) {
-        leasePlugin.getPrimaryLeaseFactories().forEach(creator::register);
+        creator.register(leasePlugin);
       }
     }
     HighAvailabilityConfig haConfig = configuration.getHighAvailabilityConfig();
     if (haConfig.isEnabled()) {
-      creator.getFactory(haConfig.getLeaseStore());
+      creator.getStore(haConfig.getLeaseStore());
     }
     instance = creator;
   }

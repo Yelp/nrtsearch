@@ -19,13 +19,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.Mockito.mock;
 
+import com.yelp.nrtsearch.server.lease.LeaseContext;
 import com.yelp.nrtsearch.server.lease.PrimaryLease;
-import com.yelp.nrtsearch.server.lease.PrimaryLeaseFactory;
 import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Rule;
@@ -38,8 +37,13 @@ public class HighAvailabilityStartupTest {
 
   static class FakeLeasePlugin extends Plugin implements PrimaryLeasePlugin {
     @Override
-    public Map<String, PrimaryLeaseFactory> getPrimaryLeaseFactories() {
-      return Map.of("FAKE", context -> mock(PrimaryLease.class));
+    public String getLeaseStoreName() {
+      return "FAKE";
+    }
+
+    @Override
+    public PrimaryLease createPrimaryLease(LeaseContext context) {
+      return mock(PrimaryLease.class);
     }
   }
 

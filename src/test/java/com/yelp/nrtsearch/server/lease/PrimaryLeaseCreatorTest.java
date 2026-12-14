@@ -27,30 +27,30 @@ import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import org.junit.Before;
 import org.junit.Test;
 
 public class PrimaryLeaseCreatorTest {
 
-  /** Registers a fake lease store under the given name and records the context it was given. */
+  /** Provides a fake lease store under the given name and records the context it was given. */
   static class FakeLeasePlugin extends Plugin implements PrimaryLeasePlugin {
     final String name;
     final PrimaryLease lease = mock(PrimaryLease.class);
-    PrimaryLeaseFactory.LeaseContext lastContext;
+    LeaseContext lastContext;
 
     FakeLeasePlugin(String name) {
       this.name = name;
     }
 
     @Override
-    public Map<String, PrimaryLeaseFactory> getPrimaryLeaseFactories() {
-      return Map.of(
-          name,
-          context -> {
-            lastContext = context;
-            return lease;
-          });
+    public String getLeaseStoreName() {
+      return name;
+    }
+
+    @Override
+    public PrimaryLease createPrimaryLease(LeaseContext context) {
+      lastContext = context;
+      return lease;
     }
   }
 

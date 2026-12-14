@@ -15,18 +15,25 @@
  */
 package com.yelp.nrtsearch.server.plugins;
 
-import com.yelp.nrtsearch.server.lease.PrimaryLeaseFactory;
-import java.util.Collections;
-import java.util.Map;
+import com.yelp.nrtsearch.server.lease.LeaseContext;
+import com.yelp.nrtsearch.server.lease.PrimaryLease;
+import java.io.IOException;
 
 /**
- * Plugin interface for providing additional Primary lease stores. Registered stores can be selected
- * by name with the {@code highAvailability.leaseStore} configuration key.
+ * Plugin interface for providing a Primary lease store. The store is selected by name with the
+ * {@code highAvailability.leaseStore} configuration key.
  */
 public interface PrimaryLeasePlugin {
 
-  /** Get map of lease store name to {@link PrimaryLeaseFactory} for registration. */
-  default Map<String, PrimaryLeaseFactory> getPrimaryLeaseFactories() {
-    return Collections.emptyMap();
-  }
+  /** Get the name of the lease store this plugin provides. */
+  String getLeaseStoreName();
+
+  /**
+   * Create the lease for this service.
+   *
+   * @param context lease context
+   * @return new lease
+   * @throws IOException if the lease store can't be set up
+   */
+  PrimaryLease createPrimaryLease(LeaseContext context) throws IOException;
 }
