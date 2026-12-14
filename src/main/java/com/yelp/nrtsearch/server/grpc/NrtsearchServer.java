@@ -26,6 +26,7 @@ import com.google.protobuf.Any;
 import com.google.protobuf.Empty;
 import com.google.protobuf.util.JsonFormat;
 import com.yelp.nrtsearch.server.analysis.AnalyzerCreator;
+import com.yelp.nrtsearch.server.auth.AuthInterceptor;
 import com.yelp.nrtsearch.server.concurrent.ExecutorFactory;
 import com.yelp.nrtsearch.server.concurrent.LoggingUncaughtExceptionHandler;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
@@ -121,11 +122,13 @@ import com.yelp.nrtsearch.server.security.FileCredentialSource;
 import com.yelp.nrtsearch.server.similarity.SimilarityCreator;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.tools.cli.VersionProvider;
+import io.grpc.BindableService;
 import io.grpc.Grpc;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.ServerCredentials;
 import io.grpc.ServerInterceptors;
+import io.grpc.ServerServiceDefinition;
 import io.grpc.TlsServerCredentials;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.ProtoReflectionService;
@@ -159,6 +162,7 @@ public class NrtsearchServer {
   private Server replicationServer;
   private LuceneServerImpl serverImpl;
   private CredentialSource credentialSource;
+  private AuthInterceptor authInterceptor;
   private final NrtsearchConfig configuration;
 
   @Inject
@@ -180,6 +184,7 @@ public class NrtsearchServer {
     long startNs = System.nanoTime();
     List<Plugin> plugins = pluginsService.loadPlugins();
     credentialSource = createCredentialSource(configuration.getSecurityConfig());
+    authInterceptor = createAuthInterceptor();
 
     serverImpl =
         new LuceneServerImpl(
@@ -237,11 +242,9 @@ public class NrtsearchServer {
     server =
         clientServerBuilder()
             // The last interceptor is invoked first
-            .addService(
-                ServerInterceptors.intercept(
-                    serverImpl, new NrtsearchHeaderInterceptor(), monitoringInterceptor))
-            .addService(ProtoReflectionServiceV1.newInstance())
-            .addService(ProtoReflectionService.newInstance())
+            .addService(luceneService(monitoringInterceptor))
+            .addService(withAuth(ProtoReflectionServiceV1.newInstance()))
+            .addService(withAuth(ProtoReflectionService.newInstance()))
             // Set executor supplier to use different thread pool for metrics method
             .callExecutor(executorSupplier)
             // We still need this executor to run tasks before the point when executorSupplier can
@@ -275,7 +278,7 @@ public class NrtsearchServer {
    *     run none of this code
    */
   static CredentialSource createCredentialSource(SecurityConfig config) throws IOException {
-    if (config.tls().isEmpty() && config.replicationTls().isEmpty()) {
+    if (config.tls().isEmpty() && config.replicationTls().isEmpty() && config.auth().isEmpty()) {
       return null;
     }
     if (!"file".equals(config.credentialSource())) {
@@ -286,6 +289,38 @@ public class NrtsearchServer {
     } catch (GeneralSecurityException e) {
       throw new IOException("Invalid TLS certificate or key", e);
     }
+  }
+
+  /** Without security.auth this returns null, and the client port is built as before. */
+  private AuthInterceptor createAuthInterceptor() {
+    SecurityConfig security = configuration.getSecurityConfig();
+    if (security.auth().isEmpty()) {
+      return null;
+    }
+    if (security.tls().isEmpty()) {
+      logger.warn(
+          "security.auth is enabled without security.tls, so API keys are sent in plaintext");
+    }
+    return new AuthInterceptor(credentialSource, security.auth().get().unauthenticatedMethods());
+  }
+
+  /** The LuceneServer service, with the auth interceptor when security.auth is set. */
+  private ServerServiceDefinition luceneService(
+      NrtsearchMonitoringServerInterceptor monitoringInterceptor) {
+    // The last interceptor is invoked first: monitoring sees every call, including rejected ones.
+    if (authInterceptor == null) {
+      return ServerInterceptors.intercept(
+          serverImpl, new NrtsearchHeaderInterceptor(), monitoringInterceptor);
+    }
+    return ServerInterceptors.intercept(
+        serverImpl, authInterceptor, new NrtsearchHeaderInterceptor(), monitoringInterceptor);
+  }
+
+  /** Requires a known caller for the service when security.auth is set. */
+  private ServerServiceDefinition withAuth(BindableService service) {
+    return authInterceptor == null
+        ? service.bindService()
+        : ServerInterceptors.intercept(service, authInterceptor);
   }
 
   /** Same settings as the plaintext replication server in start(), with mTLS. */
