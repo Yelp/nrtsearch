@@ -88,6 +88,7 @@ import com.yelp.nrtsearch.server.ingestion.IngestionPluginUtils;
 import com.yelp.nrtsearch.server.lease.PrimaryLeaseCreator;
 import com.yelp.nrtsearch.server.logging.HitsLoggerCreator;
 import com.yelp.nrtsearch.server.modules.NrtsearchModule;
+import com.yelp.nrtsearch.server.monitoring.AuthMetrics;
 import com.yelp.nrtsearch.server.monitoring.BootstrapMetrics;
 import com.yelp.nrtsearch.server.monitoring.Configuration;
 import com.yelp.nrtsearch.server.monitoring.DeadlineMetrics;
@@ -400,6 +401,9 @@ public class NrtsearchServer {
     }
     if (!tlsPorts.isEmpty()) {
       TlsMetrics.register(prometheusRegistry, credentialSource, tlsPorts);
+    }
+    if (configuration.getSecurityConfig().auth().isPresent()) {
+      AuthMetrics.register(prometheusRegistry);
     }
     // register nrt metrics
     NrtMetrics.register(prometheusRegistry);
