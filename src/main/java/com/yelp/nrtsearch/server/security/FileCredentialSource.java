@@ -49,6 +49,11 @@ import org.slf4j.LoggerFactory;
  */
 public class FileCredentialSource implements CredentialSource {
   private static final Logger logger = LoggerFactory.getLogger(FileCredentialSource.class);
+  private static final List<String> UNSUPPORTED_KEY_HEADERS =
+      List.of(
+          "-----BEGIN RSA PRIVATE KEY-----",
+          "-----BEGIN EC PRIVATE KEY-----",
+          "-----BEGIN ENCRYPTED PRIVATE KEY-----");
   private final ScheduledExecutorService reloader;
   private final Map<Port, X509ExtendedKeyManager> keyManagers = new EnumMap<>(Port.class);
   private final Map<Port, Optional<X509ExtendedTrustManager>> trustManagers =
@@ -105,6 +110,7 @@ public class FileCredentialSource implements CredentialSource {
       throws IOException, GeneralSecurityException {
     File keyFile = new File(tls.keyFile());
     checkNotWorldReadable(keyFile.toPath());
+    checkKeyFormat(keyFile.toPath());
     AdvancedTlsX509KeyManager keyManager = new AdvancedTlsX509KeyManager();
     AdvancedTlsX509KeyManager.Closeable keyReload =
         keyManager.updateIdentityCredentials(
@@ -145,6 +151,33 @@ public class FileCredentialSource implements CredentialSource {
     } catch (IOException | RuntimeException e) {
       logger.warn("Keeping previous callers, failed to reload {}: {}", callersFile, e.getMessage());
     }
+  }
+
+  /**
+   * grpc reads only unencrypted PKCS#8 keys ({@code BEGIN PRIVATE KEY}) and otherwise fails with an
+   * unhelpful error. cert-manager and Vault write PKCS#1 or SEC1 by default, so name the fix.
+   */
+  static void checkKeyFormat(Path keyFile) throws IOException {
+    String pem = Files.readString(keyFile);
+    String found = null;
+    for (String header : UNSUPPORTED_KEY_HEADERS) {
+      if (pem.contains(header)) {
+        found = header;
+      }
+    }
+    if (found == null) {
+      return;
+    }
+    String hint =
+        found.contains("ENCRYPTED")
+            ? "decrypt it with: openssl pkcs8 -topk8 -nocrypt -in KEY -out KEY.pkcs8"
+            : "convert it with: openssl pkcs8 -topk8 -nocrypt -in KEY -out KEY.pkcs8, or for"
+                + " cert-manager set spec.privateKey.encoding: PKCS8";
+    throw new IllegalArgumentException(
+        String.format(
+            "Private key %s starts with '%s', but only unencrypted PKCS#8 keys ('BEGIN PRIVATE KEY')"
+                + " are supported; %s",
+            keyFile, found, hint));
   }
 
   /**
