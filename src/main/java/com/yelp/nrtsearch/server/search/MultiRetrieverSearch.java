@@ -191,19 +191,15 @@ public class MultiRetrieverSearch {
 
   /**
    * Run the task of one retriever: rewrite its query, search the rewritten query, then run its L1
-   * rescorer. This is the only place where a failure of a retriever is wrapped, so every error
-   * names the retriever. An {@link IOException} stays an {@link IOException}, and any other
-   * failure, including an {@link Error}, becomes a {@link RuntimeException}.
+   * rescorer. This is the only place where a failure of a retriever is wrapped. Any failure,
+   * including an {@link Error}, becomes a {@link RuntimeException} that names the retriever.
    */
   private static RetrieverResult runRetriever(
-      RetrieverContext retrieverContext, IndexSearcher searcher, SearchContext searchContext)
-      throws IOException {
+      RetrieverContext retrieverContext, IndexSearcher searcher, SearchContext searchContext) {
     try {
       RewriteOutput rewrite = rewriteRetriever(retrieverContext, searcher);
       return searchAndRescoreRetriever(retrieverContext, searcher, searchContext, rewrite);
-    } catch (IOException e) {
-      throw new IOException(retrieverFailureMessage(retrieverContext, e), e);
-    } catch (RuntimeException | Error e) {
+    } catch (Exception | Error e) {
       throw new RuntimeException(retrieverFailureMessage(retrieverContext, e), e);
     }
   }
@@ -331,10 +327,8 @@ public class MultiRetrieverSearch {
           anyRetrieverHadTimeout |= result.hadTimeout();
           anyRetrieverTerminatedEarly |= result.terminatedEarly();
         } catch (ExecutionException e) {
+          // runRetriever has already wrapped the failure with the name of the retriever
           Throwable cause = e.getCause() != null ? e.getCause() : e;
-          if (cause instanceof IOException ioException) {
-            throw ioException;
-          }
           if (cause instanceof RuntimeException runtimeException) {
             throw runtimeException;
           }
