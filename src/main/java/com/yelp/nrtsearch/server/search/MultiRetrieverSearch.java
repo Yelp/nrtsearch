@@ -192,8 +192,8 @@ public class MultiRetrieverSearch {
   /**
    * Run the task of one retriever: rewrite its query, search the rewritten query, then run its L1
    * rescorer. This is the only place where a failure of a retriever is wrapped, so every error
-   * names the retriever. An {@link IOException} stays an {@link IOException}, and any other failure
-   * stays a {@link RuntimeException}.
+   * names the retriever. An {@link IOException} stays an {@link IOException}, and any other
+   * failure, including an {@link Error}, becomes a {@link RuntimeException}.
    */
   private static RetrieverResult runRetriever(
       RetrieverContext retrieverContext, IndexSearcher searcher, SearchContext searchContext)
@@ -203,12 +203,12 @@ public class MultiRetrieverSearch {
       return searchAndRescoreRetriever(retrieverContext, searcher, searchContext, rewrite);
     } catch (IOException e) {
       throw new IOException(retrieverFailureMessage(retrieverContext, e), e);
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
       throw new RuntimeException(retrieverFailureMessage(retrieverContext, e), e);
     }
   }
 
-  private static String retrieverFailureMessage(RetrieverContext retrieverContext, Exception e) {
+  private static String retrieverFailureMessage(RetrieverContext retrieverContext, Throwable e) {
     return "Retriever '" + retrieverContext.getName() + "' failed: " + e.getMessage();
   }
 
@@ -285,6 +285,15 @@ public class MultiRetrieverSearch {
     LinkedHashMap<String, RetrieverContext> retrieverContexts =
         new LinkedHashMap<>(multiRetrieverContext.getRetrieverContextMap());
 
+    // Compute the blend window to cover rescorer windows and hits to log.
+    // L2 rescorer then trims to the final topHits window.
+    int blendTopHits =
+        DocCollector.computeNumHitsToCollect(
+            searchContext.getStartHit(),
+            searchContext.getTopHits(),
+            hitsToLog,
+            searchContext.getRescorers());
+
     // Every retriever is one task on the retriever executor: rewrite its query, collect its hits,
     // then run its L1 rescorer. The task thread does the text rewrite and the L1 rescore itself.
     // Lucene runs the segment level work of the KNN rewrite and of the collection on the executor
@@ -295,29 +304,22 @@ public class MultiRetrieverSearch {
         searchContext.getIndexState().getGlobalState().getRetrieverExecutor();
     long retrievalStartNanos = System.nanoTime();
     LinkedHashMap<String, Future<RetrieverResult>> retrieverFutures = new LinkedHashMap<>();
-    for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
-      RetrieverContext retrieverContext = entry.getValue();
-      retrieverFutures.put(
-          entry.getKey(),
-          retrieverExecutor.submit(() -> runRetriever(retrieverContext, searcher, searchContext)));
-    }
-
-    // Compute the blend window to cover rescorer windows and hits to log.
-    // L2 rescorer then trims to the final topHits window.
-    int blendTopHits =
-        DocCollector.computeNumHitsToCollect(
-            searchContext.getStartHit(),
-            searchContext.getTopHits(),
-            hitsToLog,
-            searchContext.getRescorers());
-
     LinkedHashMap<String, RetrieverResult> retrieverResults = new LinkedHashMap<>();
     boolean anyRetrieverHadTimeout = false;
     boolean anyRetrieverTerminatedEarly = false;
     long retrievalWallNanos = 0;
-    // Wait in request order, so the order of the results does not depend on the executors
     boolean allRetrieversAwaited = false;
     try {
+      for (Map.Entry<String, RetrieverContext> entry : retrieverContexts.entrySet()) {
+        RetrieverContext retrieverContext = entry.getValue();
+        retrieverFutures.put(
+            entry.getKey(),
+            retrieverExecutor.submit(
+                () -> runRetriever(retrieverContext, searcher, searchContext)));
+      }
+
+      // Wait in request order, so the results keep the order of the retrievers, whatever order they
+      // finish in
       for (Map.Entry<String, Future<RetrieverResult>> entry : retrieverFutures.entrySet()) {
         String name = entry.getKey();
         try {
@@ -342,9 +344,11 @@ public class MultiRetrieverSearch {
       allRetrieversAwaited = true;
     } finally {
       if (!allRetrieversAwaited) {
-        // A retriever failed or the wait was interrupted. Cancel the others, so the queued ones do
-        // not run and the running ones stop, instead of finishing for a response nobody gets.
-        retrieverFutures.values().forEach(future -> future.cancel(true));
+        // A task was rejected, a retriever failed or the wait was interrupted. Cancel the others,
+        // so the queued ones do not run. The running ones are not interrupted, since Lucene must
+        // not be interrupted while it reads index files (a NIOFSDirectory channel would be closed
+        // for every search), so they finish on their own.
+        retrieverFutures.values().forEach(future -> future.cancel(false));
       }
     }
 
