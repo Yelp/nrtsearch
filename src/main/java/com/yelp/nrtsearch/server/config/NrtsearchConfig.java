@@ -121,6 +121,7 @@ public class NrtsearchConfig {
   private final boolean s3RefreshNotifyAfterUpload;
   private final IsolatedReplicaConfig isolatedReplicaConfig;
   private final SecurityConfig securityConfig;
+  private final HighAvailabilityConfig highAvailabilityConfig;
 
   @Inject
   public NrtsearchConfig(InputStream yamlStream) {
@@ -208,6 +209,10 @@ public class NrtsearchConfig {
     s3RefreshNotifyAfterUpload = configReader.getBoolean("s3RefreshNotifyAfterUpload", false);
     isolatedReplicaConfig = IsolatedReplicaConfig.fromConfig(configReader);
     securityConfig = SecurityConfig.fromConfig(configReader);
+    highAvailabilityConfig = HighAvailabilityConfig.fromConfig(configReader);
+    if (highAvailabilityConfig.isEnabled()) {
+      checkHighAvailabilityIdentity(nodeName, hostName);
+    }
 
     List<String> indicesWithOverrides = configReader.getKeysOrEmpty("indexLiveSettingsOverrides");
     Map<String, IndexLiveSettings> liveSettingsMap = new HashMap<>();
@@ -445,6 +450,31 @@ public class NrtsearchConfig {
 
   public SecurityConfig getSecurityConfig() {
     return securityConfig;
+  }
+
+  public HighAvailabilityConfig getHighAvailabilityConfig() {
+    return highAvailabilityConfig;
+  }
+
+  /**
+   * With high availability on, other processes find this one by its nodeName and hostName, so
+   * neither may be blank (an unset {@code ${VAR}} is blank) or the default.
+   */
+  private static void checkHighAvailabilityIdentity(String nodeName, String hostName) {
+    if (nodeName.isBlank() || DEFAULT_NODE_NAME.equals(nodeName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a nodeName unique to each process; it must not be blank"
+              + " or the default \""
+              + DEFAULT_NODE_NAME
+              + "\"");
+    }
+    if (hostName.isBlank() || DEFAULT_HOSTNAME.equals(hostName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a hostName other processes can reach; it must not be"
+              + " blank or the default \""
+              + DEFAULT_HOSTNAME
+              + "\"");
+    }
   }
 
   /**

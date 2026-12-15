@@ -337,4 +337,27 @@ public class NrtsearchConfigTest {
     NrtsearchConfig luceneConfig = getForConfig(config);
     luceneConfig.getIngestionPluginConfigs(); // should throw
   }
+
+  private void assertHighAvailabilityInvalid(String message, String... lines) {
+    String config =
+        String.join("\n", String.join("\n", lines), "highAvailability:", "  enabled: true");
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> getForConfig(config));
+    assertTrue(e.getMessage(), e.getMessage().contains(message));
+  }
+
+  @Test
+  public void testHighAvailabilityNeedsNodeName() {
+    assertHighAvailabilityInvalid("nodeName", "nodeName: main", "hostName: host-a");
+    assertHighAvailabilityInvalid("nodeName", "nodeName: \"  \"", "hostName: host-a");
+    // An unset ${VAR} is substituted with an empty string
+    assertHighAvailabilityInvalid("nodeName", "nodeName: ${VAR4}", "hostName: host-a");
+  }
+
+  @Test
+  public void testHighAvailabilityNeedsHostName() {
+    // hostName left unset falls back to the default localhost
+    assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"");
+    assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"", "hostName: \"\"");
+  }
 }
