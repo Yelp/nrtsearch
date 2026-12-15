@@ -24,6 +24,7 @@ import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
 import com.yelp.nrtsearch.server.index.DirectoryFactory;
 import java.io.ByteArrayInputStream;
 import java.util.Map;
+import org.apache.lucene.store.IOContext;
 import org.junit.Test;
 
 public class NrtsearchConfigTest {
@@ -222,6 +223,65 @@ public class NrtsearchConfigTest {
     String config = "mmapGrouping: NONE";
     NrtsearchConfig luceneConfig = getForConfig(config);
     assertEquals(DirectoryFactory.MMapGrouping.NONE, luceneConfig.getMMapGrouping());
+  }
+
+  @Test
+  @SuppressWarnings("deprecation")
+  public void testGetPreloadConfig_deprecated() {
+    String config =
+        String.join(
+            "\n",
+            "pageCache:",
+            "  rules:",
+            "    - files: [\"*.tip\"]",
+            "      action: PRELOAD",
+            "  indices:",
+            "    hot_index:",
+            "      rules:",
+            "        - files: [\"*\"]",
+            "          action: PRELOAD");
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    // global rules only
+    IndexPreloadConfig preloadConfig = luceneConfig.getPreloadConfig();
+    assertTrue(preloadConfig.preloadPredicate().test("_0_Lucene104_0.tip", IOContext.DEFAULT));
+    assertFalse(preloadConfig.preloadPredicate().test("_0.fdt", IOContext.DEFAULT));
+    // index rules are included by the index specific getter
+    assertTrue(
+        luceneConfig
+            .getPreloadConfig("hot_index")
+            .preloadPredicate()
+            .test("_0.fdt", IOContext.DEFAULT));
+  }
+
+  @Test
+  public void testGetPreloadConfig_legacy() {
+    @SuppressWarnings("deprecation")
+    IndexPreloadConfig preloadConfig =
+        getForConfig("preload:\n  enabled: true\n  extensions: [dvd]").getPreloadConfig();
+    assertTrue(preloadConfig.preloadPredicate().test("_0_Lucene90_0.dvd", IOContext.DEFAULT));
+    assertFalse(preloadConfig.preloadPredicate().test("_0.fdt", IOContext.DEFAULT));
+  }
+
+  @Test
+  public void testMMapReadAdvice_default() {
+    String config = "nodeName: \"server_foo\"";
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    assertEquals(DirectoryFactory.MMapReadAdvice.NONE, luceneConfig.getMMapReadAdvice());
+  }
+
+  @Test
+  public void testMMapReadAdvice_set() {
+    String config = "mmapReadAdvice: BY_CONTEXT";
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    assertEquals(DirectoryFactory.MMapReadAdvice.BY_CONTEXT, luceneConfig.getMMapReadAdvice());
+  }
+
+  @Test
+  public void testMMapReadAdvice_invalid() {
+    String config = "mmapReadAdvice: RANDOM";
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> getForConfig(config));
+    assertEquals("Invalid MMapReadAdvice: RANDOM", e.getMessage());
   }
 
   @Test

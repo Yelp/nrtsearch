@@ -134,6 +134,63 @@ public class NrtMetrics {
           .labelNames("index")
           .build();
 
+  public static final Summary pageCacheSyncTime =
+      Summary.builder()
+          .name("nrt_page_cache_sync_time_ms")
+          .help(
+              "Time to write back dirty pages before dropping them from the page cache (ms), per"
+                  + " batch of files.")
+          .quantile(0.5, 0.05)
+          .quantile(0.95, 0.01)
+          .quantile(0.99, 0.01)
+          .labelNames("index", "trigger")
+          .build();
+  public static final Summary pageCacheDropTime =
+      Summary.builder()
+          .name("nrt_page_cache_drop_time_ms")
+          .help("Time to drop pages from the page cache (ms), per batch of files.")
+          .quantile(0.5, 0.05)
+          .quantile(0.95, 0.01)
+          .quantile(0.99, 0.01)
+          .labelNames("index", "trigger")
+          .build();
+  public static final Counter pageCacheEvictRangeBytes =
+      Counter.builder()
+          .name("nrt_page_cache_evict_range_bytes")
+          .help(
+              "Bytes in index file ranges dropped from the page cache. Pages in a range that were"
+                  + " not resident, or are mapped by a reader, are counted but not dropped.")
+          .labelNames("index", "trigger")
+          .build();
+  public static final Summary pageCachePreloadTime =
+      Summary.builder()
+          .name("nrt_page_cache_preload_time_ms")
+          .help(
+              "Time to preload compound file ranges into the page cache (ms), per batch of files.")
+          .quantile(0.5, 0.05)
+          .quantile(0.95, 0.01)
+          .quantile(0.99, 0.01)
+          .labelNames("index", "trigger")
+          .build();
+  public static final Counter pageCachePreloadedBytes =
+      Counter.builder()
+          .name("nrt_page_cache_preloaded_bytes")
+          .help("Bytes of compound file ranges preloaded into the page cache.")
+          .labelNames("index", "trigger")
+          .build();
+  public static final Counter pageCachePreloadFailures =
+      Counter.builder()
+          .name("nrt_page_cache_preload_failure_count")
+          .help("Number of compound files that failed to be preloaded into the page cache.")
+          .labelNames("index", "trigger")
+          .build();
+  public static final Counter pageCacheEvictionFailures =
+      Counter.builder()
+          .name("nrt_page_cache_eviction_failure_count")
+          .help("Number of index files that failed to be dropped from the page cache.")
+          .labelNames("index", "trigger")
+          .build();
+
   /**
    * Add all nrt metrics to the collector registry.
    *
@@ -154,5 +211,12 @@ public class NrtMetrics {
     registry.register(nrtMergeCopyEndCount);
     registry.register(nrtAckedCopyMB);
     registry.register(indexTimestampSec);
+    registry.register(pageCacheSyncTime);
+    registry.register(pageCacheDropTime);
+    registry.register(pageCacheEvictRangeBytes);
+    registry.register(pageCacheEvictionFailures);
+    registry.register(pageCachePreloadTime);
+    registry.register(pageCachePreloadedBytes);
+    registry.register(pageCachePreloadFailures);
   }
 }
