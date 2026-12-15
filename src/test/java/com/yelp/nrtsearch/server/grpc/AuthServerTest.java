@@ -52,6 +52,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.After;
 import org.junit.ClassRule;
 import org.junit.Rule;
@@ -62,6 +66,7 @@ import org.junit.rules.TemporaryFolder;
 public class AuthServerTest {
   private static final String BUCKET = "auth-server-test";
   private static final String KEY = "test-api-key";
+  private static final String READER_KEY = "reader-api-key";
 
   @ClassRule public static final AmazonS3Provider S3_PROVIDER = new AmazonS3Provider(BUCKET);
   @Rule public final TemporaryFolder folder = new TemporaryFolder();
@@ -100,8 +105,13 @@ public class AuthServerTest {
             "callers:",
             "  - name: app",
             "    apiKeySha256: \"" + Callers.sha256Hex(KEY) + "\"",
+            "    grants: [{indices: ['*'], permissions: [ADMIN]}]",
+            "  - name: reader",
+            "    apiKeySha256: \"" + Callers.sha256Hex(READER_KEY) + "\"",
+            "    grants: [{indices: [products], permissions: [SEARCH]}]",
             "  - name: client",
-            "    certSubject: \"CN=testclient, O=Internet Widgits Pty Ltd, ST=Some-State, C=AU\""));
+            "    certSubject: \"CN=testclient, O=Internet Widgits Pty Ltd, ST=Some-State, C=AU\"",
+            "    grants: [{indices: ['*'], permissions: [ADMIN]}]"));
     Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"));
     return file.getAbsolutePath();
   }
@@ -269,5 +279,161 @@ public class AuthServerTest {
     IllegalArgumentException e =
         assertThrows(IllegalArgumentException.class, () -> startWithTlsAndAuth("[statuz]"));
     assertTrue(e.getMessage().contains("statuz"));
+  }
+
+  private static void assertDenied(Runnable call) {
+    StatusRuntimeException e = assertThrows(StatusRuntimeException.class, call::run);
+    assertEquals(Status.Code.PERMISSION_DENIED, e.getStatus().getCode());
+  }
+
+  /** The call got past authorization; it may still fail, e.g. for a missing index. */
+  private static void assertAllowed(Runnable call) {
+    try {
+      call.run();
+    } catch (StatusRuntimeException e) {
+      Status.Code code = e.getStatus().getCode();
+      assertTrue(
+          e.getStatus().toString(),
+          code != Status.Code.PERMISSION_DENIED && code != Status.Code.UNAUTHENTICATED);
+    }
+  }
+
+  @Test
+  public void testAuthorization() throws IOException {
+    startWithTlsAndAuth("[status]");
+    ManagedChannel channel = channel(tls(false));
+    stub(channel, KEY)
+        .createIndex(CreateIndexRequest.newBuilder().setIndexName("products").build());
+
+    LuceneServerGrpc.LuceneServerBlockingStub reader = stub(channel, READER_KEY);
+    assertAllowed(() -> reader.stats(StatsRequest.newBuilder().setIndexName("products").build()));
+    assertDenied(() -> reader.stats(StatsRequest.newBuilder().setIndexName("users").build()));
+    // SEARCH doesn't include ADMIN, and cluster-level RPCs need a grant on *.
+    assertDenied(
+        () -> reader.deleteIndex(DeleteIndexRequest.newBuilder().setIndexName("products").build()));
+    assertDenied(() -> reader.indices(IndicesRequest.getDefaultInstance()));
+    // Open methods and reflection need no grant.
+    assertEquals(
+        TransferStatusCode.Done,
+        reader.status(HealthCheckRequest.getDefaultInstance()).getHealth());
+  }
+
+  @Test
+  public void testStreamDeniedMidway() throws Exception {
+    // A handler that responds to a call we already closed shows up only as a grpc SEVERE log.
+    List<LogRecord> severe = new ArrayList<>();
+    Logger grpcLogger = Logger.getLogger("io.grpc.internal.SerializingExecutor");
+    Handler capture =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            if (record.getLevel().intValue() >= Level.SEVERE.intValue()) {
+              synchronized (severe) {
+                severe.add(record);
+              }
+            }
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    grpcLogger.addHandler(capture);
+    try {
+      denyStreamMidway();
+    } finally {
+      grpcLogger.removeHandler(capture);
+    }
+    synchronized (severe) {
+      assertTrue(
+          severe.stream().map(r -> String.valueOf(r.getThrown())).toList().toString(),
+          severe.isEmpty());
+    }
+  }
+
+  private void denyStreamMidway() throws Exception {
+    startWithTlsAndAuth("[status]");
+    ManagedChannel channel = channel(tls(false));
+    stub(channel, KEY)
+        .createIndex(CreateIndexRequest.newBuilder().setIndexName("products").build());
+    Metadata headers = new Metadata();
+    headers.put(Authenticator.AUTHORIZATION, "Bearer " + READER_KEY);
+    CompletableFuture<Status> result = new CompletableFuture<>();
+    StreamObserver<AddDocumentRequest> requests =
+        LuceneServerGrpc.newStub(channel)
+            .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers))
+            .addDocuments(
+                new StreamObserver<>() {
+                  @Override
+                  public void onNext(AddDocumentResponse response) {}
+
+                  @Override
+                  public void onError(Throwable t) {
+                    result.complete(Status.fromThrowable(t));
+                  }
+
+                  @Override
+                  public void onCompleted() {
+                    result.complete(Status.OK);
+                  }
+                });
+    // reader has SEARCH only, so the first write is denied and the stream ends.
+    requests.onNext(AddDocumentRequest.newBuilder().setIndexName("products").build());
+    requests.onNext(AddDocumentRequest.newBuilder().setIndexName("products").build());
+    requests.onCompleted();
+    Status status = result.get(10, TimeUnit.SECONDS);
+    assertEquals(Status.Code.PERMISSION_DENIED, status.getCode());
+    assertEquals("Caller reader lacks WRITE on index products", status.getDescription());
+    // The server keeps working after a denied stream.
+    stub(channel, KEY).indices(IndicesRequest.getDefaultInstance());
+  }
+
+  @Test
+  public void testDenialMetric() throws IOException {
+    startWithTlsAndAuth("[status]");
+    ManagedChannel channel = channel(tls(false));
+    assertDenied(() -> stub(channel, READER_KEY).indices(IndicesRequest.getDefaultInstance()));
+    assertUnauthenticated(() -> indices(channel, null));
+    String metrics =
+        stub(channel, KEY)
+            .metrics(com.google.protobuf.Empty.getDefaultInstance())
+            .getData()
+            .toStringUtf8();
+    assertTrue(
+        metrics,
+        metrics.contains(
+            "nrt_auth_denied_requests_total{method=\"indices\",reason=\"permission_denied\"}"));
+    assertTrue(
+        metrics,
+        metrics.contains(
+            "nrt_auth_denied_requests_total{method=\"indices\",reason=\"unauthenticated\"}"));
+  }
+
+  @Test
+  public void testCrossIndexQueryNeedsGrantOnBothIndices() throws IOException {
+    startWithTlsAndAuth("[status]");
+    ManagedChannel channel = channel(tls(false));
+    SearchRequest crossIndex =
+        SearchRequest.newBuilder()
+            .setIndexName("products")
+            .setQuery(
+                Query.newBuilder()
+                    .setCrossIndexQuery(
+                        CrossIndexQuery.newBuilder()
+                            .setIndex("users")
+                            .setPrimaryField("user_id")
+                            .setSecondaryField("id")
+                            .setQuery(Query.getDefaultInstance())))
+            .build();
+    // reader has SEARCH on products only, so reading users through the join is denied.
+    StatusRuntimeException e =
+        assertThrows(
+            StatusRuntimeException.class, () -> stub(channel, READER_KEY).search(crossIndex));
+    assertEquals(Status.Code.PERMISSION_DENIED, e.getStatus().getCode());
+    assertEquals("Caller reader lacks SEARCH on index users", e.getStatus().getDescription());
+    // app has ADMIN on *, so it passes authorization (and then fails on the missing indices).
+    assertAllowed(() -> stub(channel, KEY).search(crossIndex));
   }
 }
