@@ -19,9 +19,13 @@ import static com.yelp.nrtsearch.server.auth.Permission.ADMIN;
 import static com.yelp.nrtsearch.server.auth.Permission.SEARCH;
 import static com.yelp.nrtsearch.server.auth.Permission.WRITE;
 
+import com.google.protobuf.Descriptors.FieldDescriptor;
+import com.google.protobuf.Message;
 import com.yelp.nrtsearch.server.grpc.AddDocumentRequest;
+import com.yelp.nrtsearch.server.grpc.CrossIndexQuery;
 import com.yelp.nrtsearch.server.grpc.LuceneServerGrpc;
 import io.grpc.MethodDescriptor;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,8 +33,9 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
- * The permission each LuceneServer RPC needs, and the indices each request message targets. Every
- * RPC must be listed; a test enforces this so new RPCs can't skip authorization.
+ * The permission each LuceneServer RPC needs, and the indices each request message targets,
+ * including indices referenced inside it, such as by a cross-index query. Every RPC must be listed;
+ * a test enforces this so new RPCs can't skip authorization.
  */
 public final class RpcPermissions {
 
@@ -51,20 +56,24 @@ public final class RpcPermissions {
   private static final Map<String, Rule> RULES = new HashMap<>();
 
   static {
-    index(LuceneServerGrpc.getSearchMethod(), SEARCH, r -> List.of(r.getIndexName()));
-    index(LuceneServerGrpc.getSearchV2Method(), SEARCH, r -> List.of(r.getIndexName()));
+    index(LuceneServerGrpc.getSearchMethod(), SEARCH, r -> withReferences(r.getIndexName(), r));
+    index(LuceneServerGrpc.getSearchV2Method(), SEARCH, r -> withReferences(r.getIndexName(), r));
     index(
         LuceneServerGrpc.getSearchStreamMethod(),
         SEARCH,
         r ->
             r.hasRankingRequest()
-                ? List.of(r.getRankingRequest().getSearchRequest().getIndexName())
+                ? withReferences(
+                    r.getRankingRequest().getSearchRequest().getIndexName(),
+                    r.getRankingRequest().getSearchRequest())
                 : List.of());
     index(LuceneServerGrpc.getStatsMethod(), SEARCH, r -> List.of(r.getIndexName()));
 
     index(LuceneServerGrpc.getAddDocumentsMethod(), WRITE, RpcPermissions::addDocumentIndices);
     index(LuceneServerGrpc.getDeleteMethod(), WRITE, RpcPermissions::addDocumentIndices);
-    index(LuceneServerGrpc.getDeleteByQueryMethod(), WRITE, r -> List.of(r.getIndexName()));
+    // Indices referenced by its queries need WRITE too: stricter than needed, never looser.
+    index(
+        LuceneServerGrpc.getDeleteByQueryMethod(), WRITE, r -> withReferences(r.getIndexName(), r));
     index(LuceneServerGrpc.getDeleteAllMethod(), WRITE, r -> List.of(r.getIndexName()));
     index(LuceneServerGrpc.getRefreshMethod(), WRITE, r -> List.of(r.getIndexName()));
     index(LuceneServerGrpc.getCommitMethod(), WRITE, r -> List.of(r.getIndexName()));
@@ -102,7 +111,43 @@ public final class RpcPermissions {
         .forEach(m -> add(m, new Rule(ADMIN, null)));
   }
 
+  /**
+   * Message fields, anywhere in a request, that name another index the request reads, by message
+   * type. A test fails if a reachable message names an index without an entry here.
+   */
+  static final Map<String, String> INDEX_REFERENCES =
+      Map.of(CrossIndexQuery.getDescriptor().getFullName(), "index");
+
   private RpcPermissions() {}
+
+  /** The request's own index plus every index referenced anywhere inside it. */
+  private static List<String> withReferences(String index, Message request) {
+    List<String> indices = new ArrayList<>();
+    indices.add(index);
+    collectReferences(request, indices);
+    return indices;
+  }
+
+  // Walks every set message field, so references are found at any depth: in boolean clauses,
+  // rescorers, retrievers or other cross-index queries.
+  static void collectReferences(Message message, List<String> indices) {
+    String field = INDEX_REFERENCES.get(message.getDescriptorForType().getFullName());
+    if (field != null) {
+      indices.add((String) message.getField(message.getDescriptorForType().findFieldByName(field)));
+    }
+    for (Map.Entry<FieldDescriptor, Object> entry : message.getAllFields().entrySet()) {
+      if (entry.getKey().getJavaType() != FieldDescriptor.JavaType.MESSAGE) {
+        continue;
+      }
+      if (entry.getKey().isRepeated()) {
+        for (Object value : (List<?>) entry.getValue()) {
+          collectReferences((Message) value, indices);
+        }
+      } else {
+        collectReferences((Message) entry.getValue(), indices);
+      }
+    }
+  }
 
   /**
    * @param fullMethodName gRPC full method name, e.g. {@code luceneserver.LuceneServer/search}
