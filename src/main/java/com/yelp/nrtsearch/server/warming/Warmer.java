@@ -37,7 +37,6 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.prometheus.metrics.core.datapoints.Timer;
 import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,7 +48,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -60,7 +58,6 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
 import org.apache.lucene.util.NamedThreadFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,10 +77,6 @@ public class Warmer {
   static final String TEMPLATE_QUERY_TYPE = "template";
   // strategy label values for BootstrapMetrics.warmingStrategyInfo
   static final String S3_STRATEGY = "s3";
-  static final String PEER_STRATEGY = "peer";
-  // outcome label values for WarmingMetrics.warmingPeerFetchCount
-  static final String PEER_FETCH_SUCCESS = "success";
-  static final String PEER_FETCH_FALLBACK = "fallback";
 
   private final RemoteBackend remoteBackend;
   private final String service;
@@ -209,7 +202,7 @@ public class Warmer {
    * Get the queries that make up the current warming corpus: the queries sampled from live traffic,
    * padded with the most recent downloaded queries when padding is enabled and fewer than
    * maxWarmingQueries have been observed. Observed queries were filtered when collected, and
-   * downloaded queries when replayed. This is what is backed up to S3 and sent to peers.
+   * downloaded queries when replayed. This is what is backed up to S3.
    */
   @VisibleForTesting
   List<SearchRequest> getWarmingCorpus() {
@@ -231,58 +224,6 @@ public class Warmer {
     corpus.addAll(padding);
     corpus.addAll(observedRequests);
     return corpus;
-  }
-
-  /** Number of queries in the warming corpus, see {@link #getWarmingCorpus()}. */
-  public int getWarmingCorpusSize() {
-    return getWarmingCorpus().size();
-  }
-
-  /**
-   * Serialize the warming corpus as JSON lines, the format stored in S3, in chunks of whole
-   * queries. Used to send the corpus to a starting peer replica.
-   *
-   * @param maxQueries maximum number of queries to write, 0 for no limit
-   * @param maxBytes maximum total bytes to write, 0 for no limit. Writing stops before the first
-   *     query that would exceed it.
-   * @param chunkBytes target chunk size, a chunk is emitted once it reaches this size. A single
-   *     query larger than this is emitted as its own chunk.
-   * @param chunkConsumer receives each chunk
-   * @return number of queries written
-   */
-  public int writeWarmingCorpus(
-      int maxQueries, long maxBytes, int chunkBytes, Consumer<byte[]> chunkConsumer) {
-    List<SearchRequest> corpus = getWarmingCorpus();
-    ByteArrayOutputStream chunk = new ByteArrayOutputStream(chunkBytes);
-    JsonFormat.Printer printer = JsonFormat.printer().omittingInsignificantWhitespace();
-    long totalBytes = 0;
-    int count = 0;
-    for (SearchRequest searchRequest : corpus) {
-      if (maxQueries > 0 && count >= maxQueries) {
-        break;
-      }
-      byte[] line;
-      try {
-        line = (printer.print(searchRequest) + "\n").getBytes(StandardCharsets.UTF_8);
-      } catch (InvalidProtocolBufferException e) {
-        logger.warn("Unable to serialize warming query for index: {}", index, e);
-        continue;
-      }
-      if (maxBytes > 0 && totalBytes + line.length > maxBytes) {
-        break;
-      }
-      if (chunk.size() > 0 && chunk.size() + line.length > chunkBytes) {
-        chunkConsumer.accept(chunk.toByteArray());
-        chunk.reset();
-      }
-      chunk.write(line, 0, line.length);
-      totalBytes += line.length;
-      count++;
-    }
-    if (chunk.size() > 0) {
-      chunkConsumer.accept(chunk.toByteArray());
-    }
-    return count;
   }
 
   public synchronized void backupWarmingQueriesToS3(String service) throws IOException {
@@ -370,7 +311,7 @@ public class Warmer {
 
   /**
    * Replay stored warming queries, one SearchRequest JSON per line, read from the given stream. The
-   * stream is closed when done. Used for queries downloaded from S3 and fetched from a peer.
+   * stream is closed when done. Used for queries downloaded from S3.
    *
    * @param strategy warming strategy label for the warming strategy metric
    */
@@ -662,16 +603,14 @@ public class Warmer {
 
   /**
    * Warm the index with queries generated from the templates of a few real queries, see {@link
-   * TemplateWarmingQueryGenerator}. The seed queries come from a running peer replica, or from the
-   * S3 corpus if no peer provides them. The seeds are run first, with their retrieve fields
-   * replaced by the template fields, to build the value pool from the documents real queries
-   * return. Then numQueries generated queries are replayed like schema queries. Falls back to
-   * {@link WarmerConfig.WarmingStrategy#SCHEMA} if there are no seeds or no queries can be
-   * generated.
+   * TemplateWarmingQueryGenerator}. The seed queries come from the S3 corpus. The seeds are run
+   * first, with their retrieve fields replaced by the template fields, to build the value pool from
+   * the documents real queries return. Then numQueries generated queries are replayed like schema
+   * queries. Falls back to {@link WarmerConfig.WarmingStrategy#SCHEMA} if there are no seeds or no
+   * queries can be generated.
    *
    * @param indexState index to warm
    * @param parallelism number of queries to run in parallel
-   * @param peerSource source of seed queries from a peer
    * @param numSeeds number of real queries to learn templates from
    * @param numQueries number of queries to generate
    * @param maxDurationMs stop starting new queries after this long, including fetching seeds and
@@ -682,19 +621,18 @@ public class Warmer {
   public void warmFromTemplate(
       IndexState indexState,
       int parallelism,
-      PeerWarmingQuerySource peerSource,
       int numSeeds,
       int numQueries,
       long maxDurationMs,
       AtomicBoolean stopRequested)
       throws IOException, SearchHandler.SearchHandlerException, InterruptedException {
     warmFromTemplate(
-        indexState, parallelism, peerSource, numSeeds, numQueries, 0, maxDurationMs, stopRequested);
+        indexState, parallelism, numSeeds, numQueries, 0, maxDurationMs, stopRequested);
   }
 
   /**
-   * Same as {@link #warmFromTemplate(IndexState, int, PeerWarmingQuerySource, int, int, long,
-   * AtomicBoolean)}, then replay numSchemaQueries schema generated queries in the time left.
+   * Same as {@link #warmFromTemplate(IndexState, int, int, int, long, AtomicBoolean)}, then replay
+   * numSchemaQueries schema generated queries in the time left.
    *
    * @param numSchemaQueries schema generated queries to replay after the template queries, 0 for
    *     none. Not replayed when template warming fell back to SCHEMA.
@@ -702,7 +640,6 @@ public class Warmer {
   public void warmFromTemplate(
       IndexState indexState,
       int parallelism,
-      PeerWarmingQuerySource peerSource,
       int numSeeds,
       int numQueries,
       int numSchemaQueries,
@@ -717,7 +654,6 @@ public class Warmer {
           indexState,
           parallelism,
           searchHandler,
-          peerSource,
           numSeeds,
           numQueries,
           numSchemaQueries,
@@ -731,7 +667,6 @@ public class Warmer {
       IndexState indexState,
       int parallelism,
       SearchHandler searchHandler,
-      PeerWarmingQuerySource peerSource,
       int numSeeds,
       int numQueries,
       long maxDurationMs,
@@ -741,7 +676,6 @@ public class Warmer {
         indexState,
         parallelism,
         searchHandler,
-        peerSource,
         numSeeds,
         numQueries,
         0,
@@ -754,7 +688,6 @@ public class Warmer {
       IndexState indexState,
       int parallelism,
       SearchHandler searchHandler,
-      PeerWarmingQuerySource peerSource,
       int numSeeds,
       int numQueries,
       int numSchemaQueries,
@@ -780,7 +713,7 @@ public class Warmer {
     if (generator == null) {
       // seeds and generated queries pass the same guardrails as replayed stored queries; the S3
       // corpus may predate them
-      List<SearchRequest> seeds = filtered(fetchTemplateSeeds(peerSource, numSeeds), docLookup);
+      List<SearchRequest> seeds = filtered(fetchTemplateSeeds(numSeeds), docLookup);
       if (!seeds.isEmpty()) {
         generator = new TemplateWarmingQueryGenerator(seeds, new Random());
         poolQueries = seeds;
@@ -1074,30 +1007,14 @@ public class Warmer {
     return merged.templateKeys();
   }
 
-  /** Up to numSeeds parsable queries from a peer's corpus, else from the S3 corpus. */
-  private List<SearchRequest> fetchTemplateSeeds(PeerWarmingQuerySource peerSource, int numSeeds)
-      throws IOException {
-    List<SearchRequest> seeds = List.of();
-    if (peerSource != null) {
-      try {
-        Optional<PeerWarmingQuerySource.PeerWarmingQueries> fetched = peerSource.fetch();
-        if (fetched.isPresent()) {
-          seeds = readSeeds(new ByteArrayInputStream(fetched.get().content()), numSeeds);
-          logger.info(
-              "Template warming index: {} with {} seed queries from peer: {}",
-              index,
-              seeds.size(),
-              fetched.get().peer());
-        }
-      } catch (RuntimeException e) {
-        logger.warn("Failed to fetch template seed queries from a peer for index: {}", index, e);
-      }
+  /** Up to numSeeds parsable queries from the S3 corpus. */
+  private List<SearchRequest> fetchTemplateSeeds(int numSeeds) throws IOException {
+    if (!remoteBackend.exists(service, index, IndexResourceType.WARMING_QUERIES)) {
+      return List.of();
     }
-    if (seeds.isEmpty()
-        && remoteBackend.exists(service, index, IndexResourceType.WARMING_QUERIES)) {
-      seeds = readSeeds(remoteBackend.downloadWarmingQueries(service, index), numSeeds);
-      logger.info("Template warming index: {} with {} seed queries from S3", index, seeds.size());
-    }
+    List<SearchRequest> seeds =
+        readSeeds(remoteBackend.downloadWarmingQueries(service, index), numSeeds);
+    logger.info("Template warming index: {} with {} seed queries from S3", index, seeds.size());
     return seeds;
   }
 
@@ -1192,103 +1109,6 @@ public class Warmer {
       applyQueryTimeout(builder, queryTimeoutMs, indexState);
     }
     return builder.build();
-  }
-
-  /**
-   * Warm the index with the warming corpus of a running peer replica, see {@link
-   * PeerWarmingQuerySource}. The peer's queries are fresh samples of live traffic, and are replayed
-   * the same way as queries stored in S3: filtered, with the per query timeout, and padding the
-   * next backup when enabled. If no peer can provide queries, warms with the fallback strategy.
-   *
-   * @param indexState index to warm
-   * @param parallelism number of queries to run in parallel
-   * @param peerSource source of the peer's warming corpus
-   * @param fallbackStrategy strategy used if no peer provides queries: S3, SCHEMA or NONE
-   * @param schemaQueries number of queries to generate with the SCHEMA fallback
-   * @param maxDurationMs stop starting new queries after this long, including the time to fetch
-   *     from the peer and any fallback, 0 for no limit
-   * @param stopRequested when set, stop starting new queries, see {@link #warmFromS3(IndexState,
-   *     int, long, AtomicBoolean)}
-   */
-  public void warmFromPeer(
-      IndexState indexState,
-      int parallelism,
-      PeerWarmingQuerySource peerSource,
-      WarmerConfig.WarmingStrategy fallbackStrategy,
-      int schemaQueries,
-      long maxDurationMs,
-      AtomicBoolean stopRequested)
-      throws IOException, SearchHandler.SearchHandlerException, InterruptedException {
-    try (Timer _timer =
-        BootstrapMetrics.warmingQueryTimer.labelValues(service, index).startTimer()) {
-      SearchHandler searchHandler =
-          new SearchHandler(indexState.getGlobalState(), indexState.getSearchExecutor(), true);
-      warmFromPeer(
-          indexState,
-          parallelism,
-          searchHandler,
-          peerSource,
-          fallbackStrategy,
-          schemaQueries,
-          maxDurationMs,
-          stopRequested);
-    }
-  }
-
-  @VisibleForTesting
-  void warmFromPeer(
-      IndexState indexState,
-      int parallelism,
-      SearchHandler searchHandler,
-      PeerWarmingQuerySource peerSource,
-      WarmerConfig.WarmingStrategy fallbackStrategy,
-      int schemaQueries,
-      long maxDurationMs,
-      AtomicBoolean stopRequested)
-      throws IOException, SearchHandler.SearchHandlerException, InterruptedException {
-    long startNs = System.nanoTime();
-    Optional<PeerWarmingQuerySource.PeerWarmingQueries> peerQueries;
-    try {
-      peerQueries = peerSource.fetch();
-    } catch (RuntimeException e) {
-      logger.warn("Failed to fetch warming queries from a peer for index: {}", index, e);
-      peerQueries = Optional.empty();
-    }
-    if (peerQueries.isPresent()) {
-      PeerWarmingQuerySource.PeerWarmingQueries fetched = peerQueries.get();
-      WarmingMetrics.warmingPeerFetchCount.labelValues(index, PEER_FETCH_SUCCESS).inc();
-      logger.info(
-          "Warming index: {} with {} bytes of warming queries from peer: {}, fetched in {} ms",
-          index,
-          fetched.content().length,
-          fetched.peer(),
-          TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
-      replayStoredQueries(
-          indexState,
-          parallelism,
-          searchHandler,
-          remainingMs(maxDurationMs, startNs),
-          stopRequested,
-          new ByteArrayInputStream(fetched.content()),
-          PEER_STRATEGY);
-      return;
-    }
-    WarmingMetrics.warmingPeerFetchCount.labelValues(index, PEER_FETCH_FALLBACK).inc();
-    logger.info(
-        "No peer provided warming queries for index: {}, falling back to: {}",
-        index,
-        fallbackStrategy);
-    long remainingMs = remainingMs(maxDurationMs, startNs);
-    switch (fallbackStrategy) {
-      case S3 -> warmFromS3(indexState, parallelism, searchHandler, remainingMs, stopRequested);
-      case SCHEMA ->
-          warmFromSchema(
-              indexState, parallelism, searchHandler, schemaQueries, remainingMs, stopRequested);
-      case NONE -> BootstrapMetrics.warmingStrategyInfo.labelValues(index, "none").set(1);
-      case PEER, TEMPLATE ->
-          throw new IllegalArgumentException(
-              "Peer warming fallback strategy cannot be " + fallbackStrategy);
-    }
   }
 
   /** Time left of the max duration since startNs, 0 when there is no max duration. */

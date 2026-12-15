@@ -63,7 +63,6 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -1091,151 +1090,6 @@ public class WarmerTest {
     }
   }
 
-  private static List<String> chunkLines(List<byte[]> chunks) {
-    List<String> lines = new ArrayList<>();
-    for (byte[] chunk : chunks) {
-      String content = new String(chunk, StandardCharsets.UTF_8);
-      // every chunk holds whole queries
-      assertEquals('\n', content.charAt(content.length() - 1));
-      lines.addAll(List.of(content.substring(0, content.length() - 1).split("\n")));
-    }
-    return lines;
-  }
-
-  @Test
-  public void testWriteWarmingCorpus() {
-    getTestSearchRequests().forEach(r -> warmer.maybeAddSearchRequest(r, 0, null));
-    List<byte[]> chunks = new ArrayList<>();
-
-    int written = warmer.writeWarmingCorpus(0, 0, 1024 * 1024, chunks::add);
-
-    assertEquals(4, written);
-    assertEquals(1, chunks.size());
-    Assertions.assertThat(chunkLines(chunks))
-        .containsExactlyInAnyOrderElementsOf(getTestSearchRequestsAsJsonStrings());
-  }
-
-  @Test
-  public void testWriteWarmingCorpus_empty() {
-    List<byte[]> chunks = new ArrayList<>();
-    assertEquals(0, warmer.writeWarmingCorpus(0, 0, 1024, chunks::add));
-    assertEquals(0, chunks.size());
-  }
-
-  @Test
-  public void testWriteWarmingCorpus_maxQueries() {
-    getTestSearchRequests().forEach(r -> warmer.maybeAddSearchRequest(r, 0, null));
-    List<byte[]> chunks = new ArrayList<>();
-
-    assertEquals(2, warmer.writeWarmingCorpus(2, 0, 1024 * 1024, chunks::add));
-    assertEquals(2, chunkLines(chunks).size());
-  }
-
-  @Test
-  public void testWriteWarmingCorpus_maxBytes() {
-    getTestSearchRequests().forEach(r -> warmer.maybeAddSearchRequest(r, 0, null));
-    int lineBytes = getTestSearchRequestsAsJsonStrings().get(0).length() + 1;
-    List<byte[]> chunks = new ArrayList<>();
-
-    // room for two whole queries and part of a third, the third is not sent
-    int written = warmer.writeWarmingCorpus(0, 2L * lineBytes + 10, 1024 * 1024, chunks::add);
-
-    assertEquals(2, written);
-    assertEquals(2, chunkLines(chunks).size());
-  }
-
-  @Test
-  public void testWriteWarmingCorpus_chunks() {
-    getTestSearchRequests().forEach(r -> warmer.maybeAddSearchRequest(r, 0, null));
-    int lineBytes = getTestSearchRequestsAsJsonStrings().get(0).length() + 1;
-    List<byte[]> chunks = new ArrayList<>();
-
-    // two queries fit in a chunk
-    warmer.writeWarmingCorpus(0, 0, 2 * lineBytes, chunks::add);
-    assertEquals(2, chunks.size());
-    Assertions.assertThat(chunkLines(chunks))
-        .containsExactlyInAnyOrderElementsOf(getTestSearchRequestsAsJsonStrings());
-
-    // a query larger than the chunk size is its own chunk
-    chunks.clear();
-    warmer.writeWarmingCorpus(0, 0, 1, chunks::add);
-    assertEquals(4, chunks.size());
-  }
-
-  @Test
-  public void testWarmFromPeer() throws Exception {
-    IndexState mockIndexState = mock(IndexState.class);
-    SearchHandler mockSearchHandler = mock(SearchHandler.class);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
-    double successBefore = peerFetchCount(Warmer.PEER_FETCH_SUCCESS);
-
-    warmer.warmFromPeer(
-        mockIndexState,
-        0,
-        mockSearchHandler,
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        WarmerConfig.WarmingStrategy.S3,
-        10,
-        0,
-        new AtomicBoolean());
-
-    for (SearchRequest testRequest : getTestSearchRequests()) {
-      verify(mockSearchHandler).handle(mockIndexState, testRequest);
-    }
-    verifyNoMoreInteractions(mockSearchHandler);
-    assertEquals(1, peerFetchCount(Warmer.PEER_FETCH_SUCCESS) - successBefore, 0);
-  }
-
-  @Test
-  public void testWarmFromPeer_padsBackup() throws Exception {
-    Warmer paddingWarmer =
-        new Warmer(
-            remoteBackend, service, index, 4, 0, true, WarmingQueryFilter.acceptAll(index), 0);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
-
-    paddingWarmer.warmFromPeer(
-        mock(IndexState.class),
-        0,
-        mock(SearchHandler.class),
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        WarmerConfig.WarmingStrategy.NONE,
-        10,
-        0,
-        new AtomicBoolean());
-
-    // a replica warmed from a peer can itself serve the peer's queries before it has traffic
-    Assertions.assertThat(paddingWarmer.getWarmingCorpus())
-        .containsExactlyElementsOf(getTestSearchRequests());
-  }
-
-  @Test
-  public void testWarmFromTemplate_peerSeeds() throws Exception {
-    IndexState mockIndexState = mock(IndexState.class);
-    SearchHandler mockSearchHandler = mock(SearchHandler.class);
-    org.mockito.Mockito.when(
-            mockSearchHandler.handle(
-                org.mockito.ArgumentMatchers.eq(mockIndexState),
-                org.mockito.ArgumentMatchers.any(SearchRequest.class)))
-        .thenReturn(SearchResponse.getDefaultInstance());
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
-
-    warmer.warmFromTemplate(
-        mockIndexState,
-        0,
-        mockSearchHandler,
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        100,
-        10,
-        0,
-        new AtomicBoolean());
-
-    // generated queries were replayed
-    verify(mockSearchHandler, org.mockito.Mockito.atLeastOnce())
-        .handle(
-            org.mockito.ArgumentMatchers.eq(mockIndexState),
-            org.mockito.ArgumentMatchers.any(SearchRequest.class));
-  }
-
   @Test
   public void testWarmFromTemplate_s3Seeds() throws Exception {
     remoteBackend.uploadWarmingQueries(
@@ -1248,8 +1102,7 @@ public class WarmerTest {
                 org.mockito.ArgumentMatchers.any(SearchRequest.class)))
         .thenReturn(SearchResponse.getDefaultInstance());
 
-    warmer.warmFromTemplate(
-        mockIndexState, 0, mockSearchHandler, Optional::empty, 100, 10, 0, new AtomicBoolean());
+    warmer.warmFromTemplate(mockIndexState, 0, mockSearchHandler, 100, 10, 0, new AtomicBoolean());
 
     verify(mockSearchHandler, org.mockito.Mockito.atLeastOnce())
         .handle(
@@ -1273,16 +1126,16 @@ public class WarmerTest {
   @Test
   public void testTemplateLibrary_learnOnceThenLoad() throws Exception {
     IndexState mockIndexState = mock(IndexState.class);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
+    remoteBackend.uploadWarmingQueries(
+        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
 
-    // first replica: no library yet, learns from peer seeds and stores the library
+    // first replica: no library yet, learns from S3 seeds and stores the library
     Warmer first = new Warmer(remoteBackend, service, index, 4);
     first.enableTemplateLibrary(LIBRARY);
     first.warmFromTemplate(
         mockIndexState,
         0,
         respondingSearchHandler(mockIndexState),
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
         100,
         10,
         0,
@@ -1292,12 +1145,11 @@ public class WarmerTest {
     int learnedTemplates = first.getTemplateLibrary().getNumTemplates();
     assertTrue(learnedTemplates > 0);
 
-    // second replica: no peer and no S3 corpus, warms from the stored library
+    // second replica: warms from the stored library, not the S3 seeds
     Warmer second = new Warmer(remoteBackend, service, index, 4);
     second.enableTemplateLibrary(LIBRARY);
     SearchHandler secondHandler = respondingSearchHandler(mockIndexState);
-    second.warmFromTemplate(
-        mockIndexState, 0, secondHandler, Optional::empty, 100, 10, 0, new AtomicBoolean());
+    second.warmFromTemplate(mockIndexState, 0, secondHandler, 100, 10, 0, new AtomicBoolean());
     assertEquals(learnedTemplates, second.getTemplateLibrary().getNumTemplates());
     verify(secondHandler, org.mockito.Mockito.atLeastOnce())
         .handle(
@@ -1326,19 +1178,12 @@ public class WarmerTest {
 
   @Test
   public void testTemplateLibrary_learnsFromLiveTrafficWhenNothingElse() throws Exception {
-    // no library, no peer, no S3 corpus: startup falls back, then the drift monitor learns the
+    // no library and no S3 corpus: startup falls back, then the drift monitor learns the
     // library from the first collected live queries
     Warmer libraryWarmer = new Warmer(remoteBackend, service, index, 4);
     libraryWarmer.enableTemplateLibrary(LIBRARY);
     libraryWarmer.warmFromTemplate(
-        mock(IndexState.class),
-        0,
-        mock(SearchHandler.class),
-        Optional::empty,
-        100,
-        10,
-        0,
-        new AtomicBoolean());
+        mock(IndexState.class), 0, mock(SearchHandler.class), 100, 10, 0, new AtomicBoolean());
     assertNull(libraryWarmer.getTemplateLibrary());
 
     for (SearchRequest r : getTestSearchRequests()) {
@@ -1357,17 +1202,10 @@ public class WarmerTest {
   public void testWarmFromTemplate_noSeedsFallsBack() throws Exception {
     SearchHandler mockSearchHandler = mock(SearchHandler.class);
 
-    // no peer and no S3 corpus: falls back to SCHEMA, which can't generate from a mock index and
+    // no S3 corpus: falls back to SCHEMA, which can't generate from a mock index and
     // falls back to S3, which has nothing either
     warmer.warmFromTemplate(
-        mock(IndexState.class),
-        0,
-        mockSearchHandler,
-        Optional::empty,
-        100,
-        10,
-        0,
-        new AtomicBoolean());
+        mock(IndexState.class), 0, mockSearchHandler, 100, 10, 0, new AtomicBoolean());
 
     verifyNoMoreInteractions(mockSearchHandler);
   }
@@ -1376,23 +1214,15 @@ public class WarmerTest {
   public void testWarmFromTemplate_thenSchemaQueries() throws Exception {
     IndexState mockIndexState = mock(IndexState.class);
     SearchHandler handler = respondingSearchHandler(mockIndexState);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
+    remoteBackend.uploadWarmingQueries(
+        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
     SearchRequest schemaRequest = SearchRequest.newBuilder().setIndexName("schema_only").build();
     Warmer spyWarmer = org.mockito.Mockito.spy(warmer);
     org.mockito.Mockito.doReturn(List.of(schemaRequest, schemaRequest))
         .when(spyWarmer)
         .generateSchemaQueries(mockIndexState, 7);
 
-    spyWarmer.warmFromTemplate(
-        mockIndexState,
-        0,
-        handler,
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        100,
-        10,
-        7,
-        0,
-        new AtomicBoolean());
+    spyWarmer.warmFromTemplate(mockIndexState, 0, handler, 100, 10, 7, 0, new AtomicBoolean());
 
     // template queries ran, then the schema queries
     verify(handler, org.mockito.Mockito.atLeastOnce())
@@ -1409,7 +1239,8 @@ public class WarmerTest {
   public void testWarmFromTemplate_schemaQueriesInterleaved() throws Exception {
     IndexState mockIndexState = mock(IndexState.class);
     SearchHandler handler = respondingSearchHandler(mockIndexState);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
+    remoteBackend.uploadWarmingQueries(
+        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
     SearchRequest schemaRequest = SearchRequest.newBuilder().setIndexName("schema_only").build();
     Warmer spyWarmer = org.mockito.Mockito.spy(warmer);
     spyWarmer.setSchemaQuerySettings(
@@ -1429,16 +1260,7 @@ public class WarmerTest {
         .handle(
             org.mockito.ArgumentMatchers.eq(mockIndexState), org.mockito.ArgumentMatchers.any());
 
-    spyWarmer.warmFromTemplate(
-        mockIndexState,
-        0,
-        handler,
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        100,
-        50,
-        7,
-        0,
-        new AtomicBoolean());
+    spyWarmer.warmFromTemplate(mockIndexState, 0, handler, 100, 50, 7, 0, new AtomicBoolean());
 
     // all 3 schema queries ran, and not all after the template queries
     assertEquals(3, order.stream().filter("s"::equals).count());
@@ -1450,7 +1272,8 @@ public class WarmerTest {
   public void testWarmFromTemplate_schemaBudgetSkipsSchemaQueries() throws Exception {
     IndexState mockIndexState = mock(IndexState.class);
     SearchHandler handler = respondingSearchHandler(mockIndexState);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
+    remoteBackend.uploadWarmingQueries(
+        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
     SearchRequest schemaRequest = SearchRequest.newBuilder().setIndexName("schema_only").build();
     Warmer spyWarmer = org.mockito.Mockito.spy(warmer);
     spyWarmer.setSchemaQuerySettings(
@@ -1468,16 +1291,7 @@ public class WarmerTest {
         .handle(
             org.mockito.ArgumentMatchers.eq(mockIndexState), org.mockito.ArgumentMatchers.any());
 
-    spyWarmer.warmFromTemplate(
-        mockIndexState,
-        0,
-        handler,
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        100,
-        10,
-        7,
-        0,
-        new AtomicBoolean());
+    spyWarmer.warmFromTemplate(mockIndexState, 0, handler, 100, 10, 7, 0, new AtomicBoolean());
 
     // the 1 ms schema budget is spent after the first schema query
     verify(handler, org.mockito.Mockito.atMost(1))
@@ -1504,14 +1318,14 @@ public class WarmerTest {
   @Test
   public void testWarmFromTemplate_noSchemaQueriesByDefault() throws Exception {
     IndexState mockIndexState = mock(IndexState.class);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
+    remoteBackend.uploadWarmingQueries(
+        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
     Warmer spyWarmer = org.mockito.Mockito.spy(warmer);
 
     spyWarmer.warmFromTemplate(
         mockIndexState,
         0,
         respondingSearchHandler(mockIndexState),
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
         100,
         10,
         0,
@@ -1525,7 +1339,8 @@ public class WarmerTest {
   @Test
   public void testWarmFromTemplate_schemaQueriesStopWhenRequested() throws Exception {
     IndexState mockIndexState = mock(IndexState.class);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
+    remoteBackend.uploadWarmingQueries(
+        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
     Warmer spyWarmer = org.mockito.Mockito.spy(warmer);
 
     // startup stopped waiting: no template query starts, and no schema query is generated
@@ -1533,7 +1348,6 @@ public class WarmerTest {
         mockIndexState,
         0,
         respondingSearchHandler(mockIndexState),
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
         100,
         10,
         7,
@@ -1543,73 +1357,5 @@ public class WarmerTest {
     verify(spyWarmer, org.mockito.Mockito.never())
         .generateSchemaQueries(
             org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
-  }
-
-  @Test
-  public void testWarmFromPeer_fallbackToS3() throws Exception {
-    remoteBackend.uploadWarmingQueries(
-        service, index, getWarmingBytes(getTestSearchRequestsAsJsonStrings()));
-    IndexState mockIndexState = mock(IndexState.class);
-    SearchHandler mockSearchHandler = mock(SearchHandler.class);
-    double fallbackBefore = peerFetchCount(Warmer.PEER_FETCH_FALLBACK);
-
-    warmer.warmFromPeer(
-        mockIndexState,
-        0,
-        mockSearchHandler,
-        Optional::empty,
-        WarmerConfig.WarmingStrategy.S3,
-        10,
-        0,
-        new AtomicBoolean());
-
-    for (SearchRequest testRequest : getTestSearchRequests()) {
-      verify(mockSearchHandler).handle(mockIndexState, testRequest);
-    }
-    verifyNoMoreInteractions(mockSearchHandler);
-    assertEquals(1, peerFetchCount(Warmer.PEER_FETCH_FALLBACK) - fallbackBefore, 0);
-  }
-
-  @Test
-  public void testWarmFromPeer_fetchFailureFallsBack() throws Exception {
-    SearchHandler mockSearchHandler = mock(SearchHandler.class);
-    double fallbackBefore = peerFetchCount(Warmer.PEER_FETCH_FALLBACK);
-
-    warmer.warmFromPeer(
-        mock(IndexState.class),
-        0,
-        mockSearchHandler,
-        () -> {
-          throw new IllegalStateException("peer failure");
-        },
-        WarmerConfig.WarmingStrategy.NONE,
-        10,
-        0,
-        new AtomicBoolean());
-
-    verifyNoMoreInteractions(mockSearchHandler);
-    assertEquals(1, peerFetchCount(Warmer.PEER_FETCH_FALLBACK) - fallbackBefore, 0);
-  }
-
-  @Test
-  public void testWarmFromPeer_stopRequested() throws Exception {
-    SearchHandler mockSearchHandler = mock(SearchHandler.class);
-    byte[] peerBytes = getWarmingBytes(getTestSearchRequestsAsJsonStrings());
-
-    warmer.warmFromPeer(
-        mock(IndexState.class),
-        0,
-        mockSearchHandler,
-        () -> Optional.of(new PeerWarmingQuerySource.PeerWarmingQueries("peer", peerBytes)),
-        WarmerConfig.WarmingStrategy.S3,
-        10,
-        0,
-        new AtomicBoolean(true));
-
-    verifyNoMoreInteractions(mockSearchHandler);
-  }
-
-  private double peerFetchCount(String outcome) {
-    return WarmingMetrics.warmingPeerFetchCount.labelValues(index, outcome).get();
   }
 }

@@ -92,15 +92,6 @@ public class WarmingMetrics {
           .labelNames("index")
           .build();
 
-  public static final Counter warmingPeerFetchCount =
-      Counter.builder()
-          .name("nrt_warming_peer_fetch_count")
-          .help(
-              "Number of startups with the PEER warming strategy, by outcome (success: warmed from a"
-                  + " peer, fallback: no peer qualified, used the fallback strategy).")
-          .labelNames("index", "outcome")
-          .build();
-
   public static final Gauge warmingTemplateMatchRatio =
       Gauge.builder()
           .name("nrt_warming_template_match_ratio")
@@ -143,7 +134,6 @@ public class WarmingMetrics {
     registry.register(warmingSchemaQueryLatency);
     registry.register(warmingQueriesFilteredCount);
     registry.register(warmingDurationCapReachedCount);
-    registry.register(warmingPeerFetchCount);
     registry.register(warmingTemplateMatchRatio);
     registry.register(warmingTemplateRelearnCount);
     registry.register(warmingTemplateLibraryCount);

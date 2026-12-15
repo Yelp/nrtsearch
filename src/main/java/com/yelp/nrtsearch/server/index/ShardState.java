@@ -33,8 +33,6 @@ import com.yelp.nrtsearch.server.nrt.NrtDataManager;
 import com.yelp.nrtsearch.server.search.MyIndexSearcher;
 import com.yelp.nrtsearch.server.utils.FileUtils;
 import com.yelp.nrtsearch.server.utils.HostPort;
-import com.yelp.nrtsearch.server.warming.PeerWarmingClient;
-import com.yelp.nrtsearch.server.warming.PeerWarmingQuerySource;
 import com.yelp.nrtsearch.server.warming.Warmer;
 import com.yelp.nrtsearch.server.warming.WarmerConfig;
 import io.grpc.StatusRuntimeException;
@@ -1027,13 +1025,7 @@ public class ShardState implements Closeable {
       WarmerConfig warmerConfig = configuration.getWarmerConfig();
       if (warmerConfig.isWarmOnStartup() && indexState.getWarmer() != null) {
         try {
-          PeerWarmingQuerySource peerSource =
-              new PeerWarmingClient(
-                  indexState.getName(),
-                  nrtReplicaNode.hasPrimaryConnection() ? nrtReplicaNode.getPrimaryAddress() : null,
-                  nrtReplicaNode.getHostPort(),
-                  warmerConfig);
-          warmOnStartup(indexState, warmerConfig, peerSource);
+          warmOnStartup(indexState, warmerConfig);
         } catch (SearchHandlerException | InterruptedException e) {
           throw new RuntimeException(e);
         }
@@ -1073,8 +1065,7 @@ public class ShardState implements Closeable {
    * <p>The warming thread is never interrupted, since interrupting a thread doing Lucene IO can
    * close index file channels that are shared with live searches.
    */
-  private static void warmOnStartup(
-      IndexState indexState, WarmerConfig warmerConfig, PeerWarmingQuerySource peerSource)
+  private static void warmOnStartup(IndexState indexState, WarmerConfig warmerConfig)
       throws IOException, SearchHandlerException, InterruptedException {
     Warmer warmer = indexState.getWarmer();
     int parallelism = warmerConfig.getWarmingParallelism();
@@ -1085,22 +1076,11 @@ public class ShardState implements Closeable {
           case SCHEMA ->
               (durationMs, stop) ->
                   warmer.warmFromSchema(indexState, parallelism, schemaQueries, durationMs, stop);
-          case PEER ->
-              (durationMs, stop) ->
-                  warmer.warmFromPeer(
-                      indexState,
-                      parallelism,
-                      peerSource,
-                      warmerConfig.getPeerFallbackStrategy(),
-                      schemaQueries,
-                      durationMs,
-                      stop);
           case TEMPLATE ->
               (durationMs, stop) ->
                   warmer.warmFromTemplate(
                       indexState,
                       parallelism,
-                      peerSource,
                       warmerConfig.getTemplateSeedQueries(),
                       schemaQueries,
                       warmerConfig.getTemplateSchemaQueries(),
@@ -1108,7 +1088,6 @@ public class ShardState implements Closeable {
                       stop);
           case S3 ->
               (durationMs, stop) -> warmer.warmFromS3(indexState, parallelism, durationMs, stop);
-          case NONE -> (durationMs, stop) -> {};
         };
     if (maxDurationMs <= 0) {
       warmingTask.warm(0, new AtomicBoolean());
