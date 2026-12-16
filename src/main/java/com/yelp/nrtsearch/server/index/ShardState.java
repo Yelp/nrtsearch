@@ -491,19 +491,21 @@ public class ShardState implements Closeable {
    * Preload the compound file sub-file ranges with the PRELOAD action, for existing or restored
    * index files. Compound files are excluded from the MMapDirectory preload predicate, since it can
    * only preload whole files.
-   *
-   * @return preloader for the index
    */
-  private CompoundFilePreloader preloadCompoundFiles(
+  private void preloadCompoundFiles(
       IndexState indexState, Path indexDirFile, IndexPreloadConfig preloadConfig)
       throws IOException {
     CompoundFilePreloader preloader =
-        CompoundFilePreloader.create(
-            indexState.getName(), indexDirFile, indexDir, preloadConfig.getPolicy());
+        createCompoundFilePreloader(indexState, indexDirFile, preloadConfig);
     if (preloader != CompoundFilePreloader.NOOP) {
       preloader.preload(List.of(indexDir.listAll()), PageCacheTrigger.STARTUP);
     }
-    return preloader;
+  }
+
+  private CompoundFilePreloader createCompoundFilePreloader(
+      IndexState indexState, Path indexDirFile, IndexPreloadConfig preloadConfig) {
+    return CompoundFilePreloader.create(
+        indexState.getName(), indexDirFile, indexDir, preloadConfig.getPolicy());
   }
 
   /** Start the searcher pruning thread. */
@@ -989,14 +991,16 @@ public class ShardState implements Closeable {
               indexDir,
               configuration.getPageCachePolicyConfig().forIndex(indexState.getName()),
               configuration.getMMapReadAdvice());
-      // Apply the page cache policy to existing or restored files before they are opened by a
-      // reader. Evict after preloading, since readahead while preloading compound file ranges may
-      // load neighboring ranges that should be evicted.
       CompoundFilePreloader compoundFilePreloader =
-          preloadCompoundFiles(
+          createCompoundFilePreloader(
               indexState, indexDirFile, configuration.getPreloadConfig(indexState.getName()));
-      if (pageCachePolicyApplier != PageCachePolicyApplier.NOOP) {
-        pageCachePolicyApplier.apply(List.of(indexDir.listAll()), PageCacheTrigger.STARTUP);
+      // Apply the page cache policy to existing or restored files before they are opened by a
+      // reader. Evict first, so preloading does not compete with cold data in the page cache,
+      // which may have pushed out hot data during a restore.
+      if (pageCachePolicyApplier != PageCachePolicyApplier.NOOP
+          || compoundFilePreloader != CompoundFilePreloader.NOOP) {
+        pageCachePolicyApplier.applyWithPreload(
+            compoundFilePreloader, List.of(indexDir.listAll()), PageCacheTrigger.STARTUP);
       }
 
       manager = null;

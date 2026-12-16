@@ -64,8 +64,18 @@ public class CompoundFilePreloader {
    * @param preloadedBytes total length of preloaded ranges
    * @param failures number of files that failed
    * @param nanos time spent preloading
+   * @param readFileNames names of compound files that were read, including any that failed after
+   *     reading started, since readahead may have loaded data into their other ranges
    */
-  public record PreloadResult(int files, long preloadedBytes, int failures, long nanos) {}
+  public record PreloadResult(
+      int files, long preloadedBytes, int failures, long nanos, List<String> readFileNames) {
+    public PreloadResult {
+      readFileNames = List.copyOf(readFileNames);
+    }
+
+    /** Result when nothing was preloaded. */
+    public static final PreloadResult EMPTY = new PreloadResult(0, 0, 0, 0, List.of());
+  }
 
   private final String indexName;
   private final Path indexPath;
@@ -120,12 +130,13 @@ public class CompoundFilePreloader {
    */
   public PreloadResult preload(Collection<String> fileNames, PageCacheTrigger trigger) {
     if (this == NOOP) {
-      return new PreloadResult(0, 0, 0, 0);
+      return PreloadResult.EMPTY;
     }
     long startNanos = System.nanoTime();
     int files = 0;
     int failures = 0;
     long preloadedBytes = 0;
+    List<String> readFileNames = new ArrayList<>();
     for (String fileName : fileNames) {
       if (!CompoundFileRanges.isCompoundDataFile(fileName)) {
         continue;
@@ -140,6 +151,7 @@ public class CompoundFilePreloader {
         if (!Files.exists(filePath)) {
           continue;
         }
+        readFileNames.add(fileName);
         preloadedBytes += readRanges(filePath, ranges);
         files++;
       } catch (IOException | RuntimeException e) {
@@ -154,7 +166,7 @@ public class CompoundFilePreloader {
     }
 
     long nanos = System.nanoTime() - startNanos;
-    PreloadResult result = new PreloadResult(files, preloadedBytes, failures, nanos);
+    PreloadResult result = new PreloadResult(files, preloadedBytes, failures, nanos, readFileNames);
     if (files > 0 || failures > 0) {
       NrtMetrics.pageCachePreloadTime
           .labelValues(indexName, trigger.label())
