@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.tools.cli;
 
 import com.yelp.nrtsearch.server.Version;
+import com.yelp.nrtsearch.server.grpc.ApiKeyCredentials;
 import com.yelp.nrtsearch.server.grpc.ClientTlsCredentials;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
@@ -94,8 +95,21 @@ public class NrtsearchClientCommand implements Runnable {
       description = "Metadata key-value pairs")
   Map<String, String> metadata = new HashMap<>();
 
+  @CommandLine.Option(
+      names = {"--apiKey"},
+      description =
+          "API key for servers with security.auth (default: $NRTSEARCH_API_KEY). Prefer the"
+              + " environment variable: arguments are visible to other users in ps",
+      defaultValue = "${env:NRTSEARCH_API_KEY:-}")
+  private String apiKey;
+
   public Map<String, String> getMetadata() {
-    return metadata;
+    if (apiKey == null || apiKey.isEmpty()) {
+      return metadata;
+    }
+    Map<String, String> withKey = new HashMap<>(metadata);
+    withKey.put(ApiKeyCredentials.AUTHORIZATION.name(), "Bearer " + apiKey);
+    return withKey;
   }
 
   @CommandLine.Option(
