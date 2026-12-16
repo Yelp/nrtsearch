@@ -20,6 +20,7 @@ import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -100,9 +101,21 @@ public final class PageCacheUtils {
    * @throws IOException on error, or if page cache operations are not supported
    */
   public static DropStats dropFromPageCache(Path path, List<FileRange> ranges) throws IOException {
+    try (PageCacheFile file = open(path)) {
+      return file.drop(ranges);
+    }
+  }
+
+  /**
+   * Open a file for page cache operations. The returned handle keeps the file open until closed, so
+   * operations on a file that is being written do not need to open it each time.
+   *
+   * @param path file path
+   * @return file handle, which must be closed
+   * @throws IOException on error, or if page cache operations are not supported
+   */
+  public static PageCacheFile open(Path path) throws IOException {
     NativeCalls calls = getNativeCalls();
-    long syncNanos = 0;
-    long dropNanos = 0;
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment callState = arena.allocate(NativeCalls.CALL_STATE_LAYOUT);
       int fd =
@@ -112,31 +125,90 @@ public final class PageCacheUtils {
       if (fd < 0) {
         throw new IOException("open failed for " + path + ", errno: " + errno(callState));
       }
-      try {
+      return new PageCacheFile(path, calls, fd);
+    } catch (IOException | RuntimeException | Error e) {
+      throw e;
+    } catch (Throwable t) {
+      throw new IOException(t);
+    }
+  }
+
+  /**
+   * An open file for page cache operations, see {@link #open(Path)}. The file may be written
+   * through another handle while it is open, and the handle follows the file if it is renamed. An
+   * open handle keeps a deleted file from being freed until it is closed. This class is not thread
+   * safe, but may be used by different threads one at a time, if each use happens before the next.
+   */
+  public static final class PageCacheFile implements Closeable {
+    private final Path path;
+    private final NativeCalls calls;
+    private final int fd;
+    private boolean closed = false;
+
+    private PageCacheFile(Path path, NativeCalls calls, int fd) {
+      this.path = path;
+      this.calls = calls;
+      this.fd = fd;
+    }
+
+    /** Get the file path. */
+    public Path getPath() {
+      return path;
+    }
+
+    /**
+     * Start writing back the dirty pages in a range. This does not wait for the write back I/O to
+     * complete, but may still block while it is submitted, such as when the device queue is full or
+     * the file system allocates blocks. Pages already under write back are not written again. The
+     * range is expanded to the containing pages. An empty range is ignored.
+     *
+     * @param range file range to write back
+     * @throws IOException on error, or if the file is closed
+     */
+    public void startWriteback(FileRange range) throws IOException {
+      ensureOpen();
+      // A zero length means to the end of the file
+      if (range.length() == 0) {
+        return;
+      }
+      try (Arena arena = Arena.ofConfined()) {
+        syncFileRange(arena.allocate(NativeCalls.CALL_STATE_LAYOUT), range, SYNC_FILE_RANGE_WRITE);
+      } catch (IOException | RuntimeException | Error e) {
+        throw e;
+      } catch (Throwable t) {
+        throw new IOException(t);
+      }
+    }
+
+    /**
+     * Drop the given file ranges from the OS page cache, the same as {@link
+     * PageCacheUtils#dropFromPageCache(Path, List)}. This waits for any write back already started
+     * in each range, then writes back and waits for the remaining dirty pages before dropping.
+     *
+     * @param ranges file ranges to drop
+     * @return time spent in each step
+     * @throws IOException on error, or if the file is closed
+     */
+    public DropStats drop(List<FileRange> ranges) throws IOException {
+      ensureOpen();
+      long syncNanos = 0;
+      long dropNanos = 0;
+      try (Arena arena = Arena.ofConfined()) {
+        MemorySegment callState = arena.allocate(NativeCalls.CALL_STATE_LAYOUT);
         for (FileRange range : ranges) {
           // A zero length means to the end of the file for both calls
           if (range.length() == 0) {
             continue;
           }
           long startNanos = System.nanoTime();
-          int ret =
-              (int)
-                  calls.syncFileRange.invokeExact(
-                      callState,
-                      fd,
-                      range.offset(),
-                      range.length(),
-                      SYNC_FILE_RANGE_WAIT_BEFORE
-                          | SYNC_FILE_RANGE_WRITE
-                          | SYNC_FILE_RANGE_WAIT_AFTER);
-          if (ret != 0) {
-            throw new IOException(
-                "sync_file_range failed for " + path + ", errno: " + errno(callState));
-          }
+          syncFileRange(
+              callState,
+              range,
+              SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
           long syncedNanos = System.nanoTime();
           syncNanos += syncedNanos - startNanos;
           // posix_fadvise returns the error number directly
-          ret =
+          int ret =
               (int)
                   calls.posixFadvise.invokeExact(
                       fd, range.offset(), range.length(), POSIX_FADV_DONTNEED);
@@ -145,14 +217,45 @@ public final class PageCacheUtils {
           }
           dropNanos += System.nanoTime() - syncedNanos;
         }
-      } finally {
-        int unused = (int) calls.close.invokeExact(fd);
+        return new DropStats(syncNanos, dropNanos);
+      } catch (IOException | RuntimeException | Error e) {
+        throw e;
+      } catch (Throwable t) {
+        throw new IOException(t);
       }
-      return new DropStats(syncNanos, dropNanos);
-    } catch (IOException | RuntimeException | Error e) {
-      throw e;
-    } catch (Throwable t) {
-      throw new IOException(t);
+    }
+
+    private void syncFileRange(MemorySegment callState, FileRange range, int flags)
+        throws Throwable {
+      int ret =
+          (int)
+              calls.syncFileRange.invokeExact(callState, fd, range.offset(), range.length(), flags);
+      if (ret != 0) {
+        throw new IOException(
+            "sync_file_range failed for " + path + ", errno: " + errno(callState));
+      }
+    }
+
+    private void ensureOpen() throws IOException {
+      if (closed) {
+        throw new IOException("Page cache file is closed: " + path);
+      }
+    }
+
+    /** Close the file. Closing more than once has no effect. */
+    @Override
+    public void close() throws IOException {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      try {
+        int unused = (int) calls.close.invokeExact(fd);
+      } catch (RuntimeException | Error e) {
+        throw e;
+      } catch (Throwable t) {
+        throw new IOException(t);
+      }
     }
   }
 
