@@ -263,7 +263,6 @@ public class PageCacheEvictReplicationTest {
       logger.warn("Skipping page cache residency checks, dropping pages is not supported");
       return;
     }
-    long pageSize = PageCacheUtils.getPageSize();
     int coldRanges = 0;
     long coldPages = 0;
     long coldResidentPages = 0;
@@ -288,8 +287,8 @@ public class PageCacheEvictReplicationTest {
           }
         }
       } else if (file.endsWith(".vec") && file.contains("Quantized")) {
+        // the primary may flush the docs as several segments, so a single file may be small
         long length = shard.indexDir.fileLength(file);
-        assertTrue(length > 4 * pageSize);
         // opening the file reads its header and footer, but no vector data in between
         PageCacheTestUtils.assertDroppedExceptEdgeBlocks(
             indexPath.resolve(file), new FileRange(0, length));
@@ -300,6 +299,8 @@ public class PageCacheEvictReplicationTest {
       }
     }
     assertTrue(coldRanges > 0);
+    // enough cold data to check that it is dropped beyond the edge blocks
+    assertTrue("cold pages: " + coldPages, coldPages > 4);
     // small ranges may only have data in blocks shared with neighboring data at their edges, which
     // is not dropped, but cold data is dropped overall
     assertTrue(
