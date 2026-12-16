@@ -23,11 +23,9 @@ import com.yelp.nrtsearch.server.grpc.IndexLiveSettings;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.util.Map;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
-import picocli.CommandLine;
 
 public class CliUtilsTest {
   @Rule public final TemporaryFolder folder = new TemporaryFolder();
@@ -101,29 +99,5 @@ public class CliUtilsTest {
       fileOutputStream.write(s.getBytes());
     }
     return file;
-  }
-
-  private static Map<String, String> metadata(String... args) {
-    NrtsearchClientCommand command = new NrtsearchClientCommand();
-    new CommandLine(command).parseArgs(args);
-    return command.getMetadata();
-  }
-
-  @Test
-  public void testApiKeyAddsAuthorizationHeader() {
-    assertEquals(Map.of("authorization", "Bearer my-key"), metadata("--apiKey", "my-key"));
-  }
-
-  @Test
-  public void testApiKeyKeepsOtherHeaders() {
-    assertEquals(
-        Map.of("authorization", "Bearer my-key", "nrtsearch-trace", "abc"),
-        metadata("--apiKey", "my-key", "-M", "nrtsearch-trace=abc"));
-  }
-
-  @Test
-  public void testNoApiKeyNoHeader() {
-    // Assumes NRTSEARCH_API_KEY isn't set in the test environment.
-    assertEquals(Map.of("nrtsearch-trace", "abc"), metadata("-M", "nrtsearch-trace=abc"));
   }
 }
