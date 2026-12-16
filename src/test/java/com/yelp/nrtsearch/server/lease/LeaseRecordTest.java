@@ -17,6 +17,7 @@ package com.yelp.nrtsearch.server.lease;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -35,7 +36,7 @@ public class LeaseRecordTest {
 
   @Test
   public void testRoundTrip() throws IOException {
-    LeaseRecord record = new LeaseRecord(HOLDER, 7, 42, 123456789L);
+    LeaseRecord record = new LeaseRecord(HOLDER, 7, 42, 123456789L, "token-1");
     assertEquals(record, LeaseRecord.fromBytes(record.toBytes()));
     assertFalse(record.isFree());
   }
@@ -43,6 +44,7 @@ public class LeaseRecordTest {
   @Test
   public void testFreeRoundTrip() throws IOException {
     LeaseRecord record = LeaseRecord.freeLease(3, 10, 5L);
+    assertNull(record.token());
     String json = new String(record.toBytes(), StandardCharsets.UTF_8);
     assertTrue(json, json.contains("\"holder\":null"));
     assertFalse(json, json.contains("free"));
@@ -56,7 +58,7 @@ public class LeaseRecordTest {
     String json =
         "{\"holder\":{\"id\":\"node-1\",\"host\":\"host-1\",\"port\":9000,\"replicationPort\":9001,"
             + "\"zone\":\"a\"},\"epoch\":2,\"sequence\":3,\"updatedAtMs\":4,\"futureCount\":5}";
-    assertEquals(new LeaseRecord(HOLDER, 2, 3, 4), parse(json));
+    assertEquals(new LeaseRecord(HOLDER, 2, 3, 4, null), parse(json));
   }
 
   @Test

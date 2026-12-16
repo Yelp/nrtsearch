@@ -81,15 +81,6 @@ public class HighAvailabilityConfigTest {
   }
 
   @Test
-  public void testNrtsearchConfig() {
-    NrtsearchConfig config =
-        new NrtsearchConfig(
-            new ByteArrayInputStream(
-                "nodeName: n1\nhostName: host-a\nhighAvailability:\n  enabled: true\n".getBytes()));
-    assertTrue(config.getHighAvailabilityConfig().isEnabled());
-  }
-
-  @Test
   public void testDeadlineAtLeastTwiceInterval() {
     assertEquals(2000, getConfig(timings(1000, 2000, 5000, 0)).getLeaseRenewalDeadlineMs());
     assertInvalid(

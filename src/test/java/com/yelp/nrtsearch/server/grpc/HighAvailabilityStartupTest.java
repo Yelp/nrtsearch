@@ -15,14 +15,16 @@
  */
 package com.yelp.nrtsearch.server.grpc;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 
 import com.yelp.nrtsearch.server.lease.LeaseContext;
 import com.yelp.nrtsearch.server.lease.PrimaryLease;
+import com.yelp.nrtsearch.server.lease.PrimaryLeaseCreator;
+import com.yelp.nrtsearch.server.lease.StoreBackedLease;
 import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
+import com.yelp.nrtsearch.test_utils.AmazonS3Provider;
 import java.io.IOException;
 import java.util.List;
 import org.junit.After;
@@ -30,6 +32,7 @@ import org.junit.AfterClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import software.amazon.awssdk.services.s3.S3Client;
 
 /** Server startup with the high availability settings. */
 public class HighAvailabilityStartupTest {
@@ -66,22 +69,19 @@ public class HighAvailabilityStartupTest {
   }
 
   @Test
-  public void testHaEnabledFailsStartup() {
-    // Even with a valid plugin store, HA can't be turned on in this build yet
-    IllegalStateException e =
-        assertThrows(
-            IllegalStateException.class,
-            () ->
-                TestServer.builder(folder)
-                    .withAdditionalConfig(
-                        String.join(
-                            "\n",
-                            "hostName: host-a",
-                            "highAvailability:",
-                            "  enabled: true",
-                            "  leaseStore: FAKE"))
-                    .withPlugins(List.of(new FakeLeasePlugin()))
-                    .build());
-    assertEquals("High availability is not available in this build yet", e.getMessage());
+  public void testHaEnabledUsesBuiltInS3Store() throws IOException {
+    TestServer.builder(folder)
+        .withAdditionalConfig(
+            String.join("\n", "hostName: host-a", "highAvailability:", "  enabled: true"))
+        .build();
+    assertTrue(PrimaryLeaseCreator.getInstance().createLease() instanceof StoreBackedLease);
+    // Nothing runs the election yet, so no lease is written
+    try (S3Client s3 = AmazonS3Provider.createTestS3Client(TestServer.S3_ENDPOINT)) {
+      assertTrue(
+          s3.listObjectsV2(
+                  r -> r.bucket(TestServer.TEST_BUCKET).prefix(TestServer.SERVICE_NAME + "/_ha/"))
+              .contents()
+              .isEmpty());
+    }
   }
 }
