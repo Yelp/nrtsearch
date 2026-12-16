@@ -1,0 +1,32 @@
+# A node whose key uses cert-manager's default PKCS#1 encoding: startup must fail with the fix.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: pkcs1-node}
+spec:
+  secretName: pkcs1-node
+  commonName: pkcs1-node
+  privateKey: {algorithm: RSA, size: 2048, encoding: PKCS1}
+  issuerRef: {name: e2e-ca, kind: Issuer}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: pkcs1-node}
+spec:
+  restartPolicy: Never
+  containers:
+    - name: nrtsearch
+      image: nrtsearch-e2e:local
+      imagePullPolicy: Never
+      command: [nrtsearch_server, /config/node.yaml]
+      env:
+        - {name: NODE_NAME, value: pkcs1-node}
+        - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+        - {name: AWS_REGION, value: us-west-2}
+      volumeMounts:
+        - {name: config, mountPath: /config}
+        - {name: tls, mountPath: /tls}
+        - {name: callers, mountPath: /auth}
+  volumes:
+    - {name: config, configMap: {name: nrt-config}}
+    - {name: tls, secret: {secretName: pkcs1-node, defaultMode: 0400}}
+    - {name: callers, secret: {secretName: nrt-callers, defaultMode: 0400}}

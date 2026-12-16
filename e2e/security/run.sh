@@ -23,7 +23,7 @@ check() {
 diagnostics() {
   kubectl -n $NS get all,certificates,issuers,secrets -o wide > "$OUT/resources.txt" 2>&1
   kubectl -n $NS describe pods > "$OUT/pods.txt" 2>&1
-  for pod in node-0 node-1; do kubectl -n $NS logs $pod > "$OUT/$pod.log" 2>&1; done
+  for pod in node-0 node-1 pkcs1-node; do kubectl -n $NS logs $pod > "$OUT/$pod.log" 2>&1; done
 }
 
 die() { echo "SETUP FAILED: $1"; diagnostics; exit 1; }
@@ -50,26 +50,24 @@ kubectl -n $NS wait certificate --all --for=condition=Ready --timeout=120s > /de
 key() { openssl rand -hex 32; }
 sha() { printf %s "$1" | openssl dgst -sha256 | awk '{print $NF}'; }
 ADMIN=$(key); READER=$(key); WRITER=$(key)
-cat > "$OUT/callers.yaml" <<EOF
-callers:
-  - name: admin
-    apiKeySha256: "$(sha $ADMIN)"
-    grants: [{indices: ["*"], permissions: [ADMIN]}]
-  - name: reader
-    apiKeySha256: "$(sha $READER)"
-    grants: [{indices: [testIdx], permissions: [SEARCH]}]
-  - name: writer
-    apiKeySha256: "$(sha $WRITER)"
-    grants: [{indices: [testIdx], permissions: [WRITE]}]
-  - name: admin-client
-    certSubject: "CN=admin-client"
-    grants: [{indices: ["*"], permissions: [ADMIN]}]
-EOF
-kubectl -n $NS create secret generic nrt-callers --from-file=callers.yaml="$OUT/callers.yaml" > /dev/null
-rm "$OUT/callers.yaml"
+# Callers file as a secret; NO_WRITER=1 leaves out the writer, to test revocation.
+callers_secret() {
+  {
+    echo "callers:"
+    echo "  - {name: admin, apiKeySha256: \"$(sha $ADMIN)\", grants: [{indices: [\"*\"], permissions: [ADMIN]}]}"
+    echo "  - {name: reader, apiKeySha256: \"$(sha $READER)\", grants: [{indices: [testIdx], permissions: [SEARCH]}]}"
+    [ -z "${NO_WRITER:-}" ] && echo "  - {name: writer, apiKeySha256: \"$(sha $WRITER)\", grants: [{indices: [testIdx], permissions: [WRITE]}]}"
+    echo "  - {name: admin-client, certSubject: \"CN=admin-client\", grants: [{indices: [\"*\"], permissions: [ADMIN]}]}"
+  } > "$OUT/callers.yaml"
+  kubectl -n $NS create secret generic nrt-callers --from-file=callers.yaml="$OUT/callers.yaml" \
+    --dry-run=client -o yaml | kubectl -n $NS apply -f - > /dev/null
+  rm "$OUT/callers.yaml"
+}
+callers_secret
 
 # --- nodes and client ---
 kubectl -n $NS apply -f "$HERE/manifests/nrtsearch.yaml" > /dev/null || die "apply nrtsearch"
+kubectl -n $NS apply -f "$HERE/manifests/pkcs1.yaml" > /dev/null || die "apply pkcs1"
 kubectl -n $NS rollout status statefulset/node --timeout=300s > /dev/null || die "nodes not running"
 kubectl -n $NS rollout status deployment/client --timeout=300s > /dev/null || die "client not running"
 
@@ -99,6 +97,7 @@ echo '{"indexName":"testIdx","topHits":10,"retrieveFields":["doc_id"]}' | put /t
 printf 'doc_id,vendor_name\n0,first vendor\n1,second vendor\n' | put /tmp/docs1.csv
 printf 'doc_id,vendor_name\n2,third vendor\n3,fourth vendor\n' | put /tmp/docs2.csv
 printf 'doc_id,vendor_name\n9,ninth vendor\n' | put /tmp/docs3.csv
+printf 'doc_id,vendor_name\n10,tenth vendor\n' | put /tmp/docs4.csv
 for node in node-0 node-1; do
   cli $node "$ADMIN" createIndex -i testIdx > /dev/null
   cli $node "$ADMIN" registerFields -f /tmp/fields.json > /dev/null
@@ -139,6 +138,47 @@ check "--tlsAuthority names the certificate"         "$(result env NRTSEARCH_API
 # --- replication port from the CLI ---
 check "replication CLI over mTLS"                    "$(result nrtsearch_client $TLS $CERT currSearcherVer --replicationTls -i testIdx --host node-1.node -p 8001)" OK
 check "replication CLI without a certificate fails"  "$(result nrtsearch_client $TLS currSearcherVer --replicationTls -i testIdx --host node-1.node -p 8001)" CERTIFICATE_REQUIRED
+
+# --- expiry metric ---
+# notAfter of the node certificate in its secret, in epoch seconds.
+not_after() {
+  kubectl -n $NS get secret nrt-node -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate | cut -d= -f2 |
+    python3 -c 'import ssl, sys; print(int(ssl.cert_time_to_seconds(sys.stdin.read().strip())))'
+}
+# A node's tls_certificate_expiry_timestamp_seconds for a port.
+expiry() {
+  exe env NRTSEARCH_API_KEY="$ADMIN" nrtsearch_client --host $1.node -p 8000 $TLS metrics 2>&1 |
+    grep "^tls_certificate_expiry_timestamp_seconds{port=\"$2\"}" | awk '{printf "%d\n", $2}'
+}
+# Runs a command until it prints a value, for up to 4 minutes (secret sync plus the 60s reload).
+await() { want=$1; shift; for i in $(seq 1 48); do [ "$("$@")" = "$want" ] && break; sleep 5; done; "$@"; }
+OLD=$(not_after)
+check "expiry metric shows the client certificate"      "$(expiry node-1 client)" "$OLD"
+check "expiry metric shows the replication certificate" "$(expiry node-1 replication)" "$OLD"
+
+# --- revocation and rotation, without restarts ---
+NO_WRITER=1 callers_secret
+kubectl -n $NS patch certificate nrt-node --subresource=status --type=json -p "[{\"op\": \"add\", \"path\": \"/status/conditions/-\",
+  \"value\": {\"type\": \"Issuing\", \"status\": \"True\", \"reason\": \"ManuallyTriggered\", \"message\": \"e2e renewal\",
+  \"lastTransitionTime\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}]" > /dev/null || die "renew nrt-node"
+for i in $(seq 1 60); do [ "$(not_after)" != "$OLD" ] && break; sleep 2; done
+NEW=$(not_after)
+[ "$NEW" != "$OLD" ] || die "nrt-node was not renewed"
+check "removed caller is rejected after reload"         "$(await UNAUTHENTICATED cli node-0 "$WRITER" refresh -i testIdx)" UNAUTHENTICATED
+check "other callers still accepted"                    "$(cli node-0 "$ADMIN" indices)" OK
+for node in node-0 node-1; do
+  for port in client replication; do
+    check "$node reloads the renewed $port certificate" "$(await "$NEW" expiry $node $port)" "$NEW"
+  done
+done
+cli node-0 "$ADMIN" addDocuments -i testIdx -f /tmp/docs4.csv -t csv > /dev/null
+cli node-0 "$ADMIN" refresh -i testIdx > /dev/null
+check "replication works with the renewed certificate"  "$(await 6 hits node-1)" 6
+
+# --- key format ---
+kubectl -n $NS wait pod/pkcs1-node --for=jsonpath='{.status.phase}'=Failed --timeout=120s > /dev/null
+check "a PKCS#1 key stops startup"                      "$(kubectl -n $NS get pod pkcs1-node -o jsonpath='{.status.phase}')" Failed
+check "the startup error names the fix"                 "$(kubectl -n $NS logs pkcs1-node > "$OUT/pkcs1-node.log" 2>&1; grep -q 'privateKey.encoding: PKCS8' "$OUT/pkcs1-node.log" && echo yes)" yes
 
 diagnostics
 [ -z "${KEEP:-}" ] && kubectl delete namespace $NS --wait=false > /dev/null
