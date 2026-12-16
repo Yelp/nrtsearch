@@ -64,6 +64,7 @@ import com.yelp.nrtsearch.server.script.ScoreScript;
 import com.yelp.nrtsearch.server.script.ScriptContext;
 import com.yelp.nrtsearch.server.script.ScriptEngine;
 import com.yelp.nrtsearch.server.script.ScriptFactoryContext;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -158,14 +159,18 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
 
     @Override
     public <T> T compile(String source, ScriptContext<T> context) {
-      ScoreScript.Factory factory = FailingFilterFactory::new;
+      ScoreScript.Factory factory =
+          factoryContext -> new FailingFilterFactory(factoryContext, source);
       return context.factoryClazz.cast(factory);
     }
   }
 
   static class FailingFilterFactory extends ScoreScript.SegmentFactory {
-    FailingFilterFactory(ScriptFactoryContext factoryContext) {
+    private final String source;
+
+    FailingFilterFactory(ScriptFactoryContext factoryContext, String source) {
       super(factoryContext);
+      this.source = source;
     }
 
     @Override
@@ -175,6 +180,9 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
 
     @Override
     public DoubleValues newInstance(LeafReaderContext ctx, DoubleValues scores) {
+      if ("status".equals(source)) {
+        throw Status.INVALID_ARGUMENT.withDescription("injected status").asRuntimeException();
+      }
       throw new IllegalStateException("injected failure");
     }
   }
@@ -1073,8 +1081,11 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
         .build();
   }
 
-  /** Text retriever whose collection runs a script that fails, like a script that throws. */
-  private Retriever failingTextRetriever() {
+  /**
+   * Text retriever whose collection runs a script that fails, like a script that throws. The source
+   * "status" makes it fail with a status exception.
+   */
+  private Retriever failingTextRetriever(String source) {
     return Retriever.newBuilder()
         .setName("text")
         .setTextRetriever(
@@ -1086,7 +1097,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
                                 .setScript(
                                     Script.newBuilder()
                                         .setLang("failing_filter")
-                                        .setSource("fail")))
+                                        .setSource(source)))
                         .build())
                 .setTopHits(10)
                 .build())
@@ -1126,7 +1137,23 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   @Test
   public void testTextRetrieverSearchFailureNamesRetriever() {
     assertSearchError(
-        rrfRequest(failingTextRetriever(), knnRetriever(5)), "Retriever 'text' failed");
+        rrfRequest(failingTextRetriever("fail"), knnRetriever(5)), "Retriever 'text' failed");
+  }
+
+  @Test
+  public void testRetrieverStatusExceptionKeepsStatus() {
+    try {
+      getGrpcServer()
+          .getBlockingStub()
+          .search(rrfRequest(failingTextRetriever("status"), knnRetriever(5)));
+      fail("Expected error");
+    } catch (StatusRuntimeException e) {
+      // A status exception from a retriever must reach the client as it is, not as INTERNAL
+      assertEquals(Status.Code.INVALID_ARGUMENT, e.getStatus().getCode());
+      assertTrue(e.getMessage().contains("injected status"));
+      // and still names the retriever
+      assertTrue(e.getMessage().contains("Retriever 'text' failed"));
+    }
   }
 
   @Test

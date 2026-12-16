@@ -39,6 +39,7 @@ import com.yelp.nrtsearch.server.search.multiretriever.RetrieverQuery;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderCreator;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderOperation;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.score.BlendedScoreDoc;
+import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -191,21 +192,26 @@ public class MultiRetrieverSearch {
 
   /**
    * Run the task of one retriever: rewrite its query, search the rewritten query, then run its L1
-   * rescorer. This is the only place where a failure of a retriever is wrapped. Any failure,
-   * including an {@link Error}, becomes a {@link RuntimeException} that names the retriever.
+   * rescorer. This is the only place where a failure of a retriever is wrapped, so the error names
+   * the retriever. A {@link StatusRuntimeException} keeps its status code and trailers, because the
+   * handler passes it to the client as it is, and wrapping it in a plain exception would make it
+   * {@code INTERNAL}. Any other exception becomes a {@link RuntimeException}. An {@link Error} is
+   * not caught.
    */
   private static RetrieverResult runRetriever(
       RetrieverContext retrieverContext, IndexSearcher searcher, SearchContext searchContext) {
     try {
       RewriteOutput rewrite = rewriteRetriever(retrieverContext, searcher);
       return searchAndRescoreRetriever(retrieverContext, searcher, searchContext, rewrite);
-    } catch (Exception | Error e) {
-      throw new RuntimeException(retrieverFailureMessage(retrieverContext, e), e);
+    } catch (StatusRuntimeException e) {
+      throw e.getStatus()
+          .augmentDescription("Retriever '" + retrieverContext.getName() + "' failed")
+          .withCause(e)
+          .asRuntimeException(e.getTrailers());
+    } catch (IOException | RuntimeException e) {
+      throw new RuntimeException(
+          "Retriever '" + retrieverContext.getName() + "' failed: " + e.getMessage(), e);
     }
-  }
-
-  private static String retrieverFailureMessage(RetrieverContext retrieverContext, Throwable e) {
-    return "Retriever '" + retrieverContext.getName() + "' failed: " + e.getMessage();
   }
 
   /** Rewrite the query of one retriever. For a KNN retriever the rewrite runs the vector search. */
@@ -327,10 +333,14 @@ public class MultiRetrieverSearch {
           anyRetrieverHadTimeout |= result.hadTimeout();
           anyRetrieverTerminatedEarly |= result.terminatedEarly();
         } catch (ExecutionException e) {
-          // runRetriever has already wrapped the failure with the name of the retriever
+          // runRetriever has already named the retriever in the failure. An Error is not caught
+          // there, and is not reported as an ordinary failure here either.
           Throwable cause = e.getCause() != null ? e.getCause() : e;
           if (cause instanceof RuntimeException runtimeException) {
             throw runtimeException;
+          }
+          if (cause instanceof Error error) {
+            throw error;
           }
           throw new RuntimeException(cause);
         }
