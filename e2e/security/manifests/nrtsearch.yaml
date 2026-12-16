@@ -1,0 +1,81 @@
+# Two nodes and a client pod, with client TLS, replication mTLS and auth on.
+# Nodes keep LOCAL state, so each creates the index and replication ids aren't compared.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: nrt-config}
+data:
+  node.yaml: |
+    nodeName: ${NODE_NAME}
+    hostName: ${POD_IP}
+    port: 8000
+    replicationPort: 8001
+    stateDir: /data/state
+    indexDir: /data/index
+    stateConfig: {backendType: LOCAL}
+    verifyReplicationIndexId: false
+    security:
+      tls: {certFile: /tls/tls.crt, keyFile: /tls/tls.key, caFile: /tls/ca.crt, clientAuth: OPTIONAL}
+      replicationTls: {certFile: /tls/tls.crt, keyFile: /tls/tls.key, caFile: /tls/ca.crt}
+      auth: {enabled: true, callersFile: /auth/callers.yaml, unauthenticatedMethods: [status]}
+---
+# Two identical nodes: node-0 starts its index as the primary, node-1 as the replica.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: node}
+spec:
+  serviceName: node
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector: {matchLabels: {app: node}}
+  template:
+    metadata: {labels: {app: node}}
+    spec:
+      containers:
+        - name: nrtsearch
+          image: nrtsearch-e2e:local
+          imagePullPolicy: Never
+          command: [nrtsearch_server, /config/node.yaml]
+          env:
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+            - {name: AWS_REGION, value: us-west-2}
+          ports: [{containerPort: 8000}, {containerPort: 8001}]
+          volumeMounts:
+            - {name: config, mountPath: /config}
+            - {name: tls, mountPath: /tls}
+            - {name: callers, mountPath: /auth}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: config, configMap: {name: nrt-config}}
+        - {name: tls, secret: {secretName: nrt-node, defaultMode: 0400}}
+        - {name: callers, secret: {secretName: nrt-callers, defaultMode: 0400}}
+        - {name: data, emptyDir: {}}
+---
+# Headless, so each pod is reachable as node-0.node and node-1.node.
+apiVersion: v1
+kind: Service
+metadata: {name: node}
+spec:
+  clusterIP: None
+  selector: {app: node}
+  ports: [{name: client, port: 8000}, {name: replication, port: 8001}]
+---
+# Runs the CLI checks, with the CA and the admin client certificate mounted.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: client}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: client}}
+  template:
+    metadata: {labels: {app: client}}
+    spec:
+      containers:
+        - name: client
+          image: nrtsearch-e2e:local
+          imagePullPolicy: Never
+          command: [sleep, infinity]
+          volumeMounts:
+            - {name: client-tls, mountPath: /client}
+      volumes:
+        - {name: client-tls, secret: {secretName: admin-client, defaultMode: 0400}}

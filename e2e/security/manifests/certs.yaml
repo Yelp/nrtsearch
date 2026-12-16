@@ -1,0 +1,43 @@
+# A throwaway CA issued by cert-manager, then node and client certificates from it.
+# Keys use PKCS#8, as docs/security.rst requires; cert-manager defaults to PKCS#1.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: selfsigned}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: e2e-ca}
+spec:
+  isCA: true
+  commonName: e2e-ca
+  secretName: e2e-ca
+  privateKey: {algorithm: ECDSA, size: 256, encoding: PKCS8}
+  issuerRef: {name: selfsigned, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: e2e-ca}
+spec: {ca: {secretName: e2e-ca}}
+---
+# Shared by both nodes, for the client and replication ports.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: nrt-node}
+spec:
+  secretName: nrt-node
+  commonName: nrt-node
+  dnsNames: [node-0.node, node-1.node]
+  privateKey: {algorithm: ECDSA, size: 256, encoding: PKCS8}
+  issuerRef: {name: e2e-ca, kind: Issuer}
+---
+# Client certificate matched by certSubject in the callers file.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: admin-client}
+spec:
+  secretName: admin-client
+  commonName: admin-client
+  usages: [client auth, digital signature, key encipherment]
+  privateKey: {algorithm: ECDSA, size: 256, encoding: PKCS8}
+  issuerRef: {name: e2e-ca, kind: Issuer}
