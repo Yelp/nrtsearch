@@ -604,7 +604,7 @@ public class NrtsearchServer {
     /**
      * Stop the ingestors started by ingestion plugins, in parallel. Waits at most {@link
      * #INGESTOR_STOP_TIMEOUT} in total, so a slow or hung ingestor can't block shutdown, and a
-     * failure doesn't stop the others.
+     * failure doesn't stop the others. A stop() still running at the deadline isn't interrupted.
      */
     void stopIngestors() {
       if (ingestors.isEmpty()) {
@@ -641,7 +641,9 @@ public class NrtsearchServer {
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
       } finally {
-        stopper.shutdownNow();
+        // Don't interrupt a slow stop(): that could interrupt index writes. Its daemon thread ends
+        // with the JVM, as ingestion threads always have.
+        stopper.shutdown();
       }
     }
 
