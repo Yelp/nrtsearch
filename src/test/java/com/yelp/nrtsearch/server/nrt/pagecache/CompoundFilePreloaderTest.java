@@ -119,7 +119,7 @@ public class CompoundFilePreloaderTest {
   @Test
   public void testNoopPreload() {
     assertEquals(
-        new PreloadResult(0, 0, 0, 0),
+        PreloadResult.EMPTY,
         CompoundFilePreloader.NOOP.preload(List.of("_0.cfs"), PageCacheTrigger.STARTUP));
   }
 
@@ -221,6 +221,7 @@ public class CompoundFilePreloaderTest {
       PreloadResult result =
           preloader.preload(List.of(directory.listAll()), PageCacheTrigger.STARTUP);
       assertEquals(0, result.files());
+      assertEquals(List.of(), result.readFileNames());
       assertEquals(0, result.failures());
     }
   }
@@ -246,6 +247,7 @@ public class CompoundFilePreloaderTest {
       PreloadResult result =
           preloader.preload(List.of(directory.listAll()), PageCacheTrigger.STARTUP);
       assertEquals(1, result.files());
+      assertEquals(List.of(cfsName), result.readFileNames());
       assertEquals(0, result.failures());
 
       // preloaded sub-files are resident
@@ -260,8 +262,15 @@ public class CompoundFilePreloaderTest {
     }
   }
 
-  @Test
-  public void testPreloadThenApply_compoundFile() throws IOException {
+  /**
+   * Evict, preload and evict again, and check that the hot sub-file is resident, and the cold
+   * sub-file is dropped except blocks at its edges.
+   *
+   * @param dropFirst if the compound file is dropped from the page cache before applying the
+   *     policy, as when a restore has pushed hot data out of the cache. Otherwise all data is
+   *     cached, as after a copy.
+   */
+  private void verifyApplyWithPreload(boolean dropFirst) throws IOException {
     PageCacheTestUtils.assumeDropSupported(folder.getRoot().toPath());
     Path indexPath = folder.newFolder().toPath();
     PageCacheTestIndex.writeLarge(indexPath, true);
@@ -271,18 +280,21 @@ public class CompoundFilePreloaderTest {
       Map<String, FileRange> subFiles = CompoundFileRanges.read(directory, cfsName);
       FileRange vecRange = subFiles.get(PageCacheTestIndex.QUANTIZED_VEC);
       FileRange veqRange = subFiles.get(PageCacheTestIndex.QUANTIZED_VEQ);
+      FileRange fullRange = new FileRange(0, directory.fileLength(cfsName));
+      if (dropFirst) {
+        PageCacheUtils.dropFromPageCache(cfsPath, List.of(fullRange));
+      } else {
+        PageCacheTestUtils.assumeResident(cfsPath, fullRange);
+      }
 
       IndexPageCachePolicy policy = policy(EVICT_QUANTIZED_VEC, PRELOAD_ALL);
-      long fileLength = directory.fileLength(cfsName);
-      PageCacheUtils.dropFromPageCache(cfsPath, List.of(new FileRange(0, fileLength)));
-
-      // same order as NRTReplicaNode.applyPageCachePolicy
       List<String> files = List.of(directory.listAll());
-      CompoundFilePreloader.create(INDEX, indexPath, directory, policy)
-          .preload(files, PageCacheTrigger.NRT_POINT);
       PageCachePolicyApplier.create(
               INDEX, indexPath, directory, policy, DirectoryFactory.MMapReadAdvice.BY_CONTEXT)
-          .apply(files, PageCacheTrigger.NRT_POINT);
+          .applyWithPreload(
+              CompoundFilePreloader.create(INDEX, indexPath, directory, policy),
+              files,
+              PageCacheTrigger.NRT_POINT);
 
       assertEquals(
           PageCacheTestUtils.pagesInRange(veqRange),
@@ -291,5 +303,15 @@ public class CompoundFilePreloaderTest {
       // sub-files at its edges
       PageCacheTestUtils.assertDroppedExceptEdgeBlocks(cfsPath, vecRange);
     }
+  }
+
+  @Test
+  public void testApplyWithPreload_cached() throws IOException {
+    verifyApplyWithPreload(false);
+  }
+
+  @Test
+  public void testApplyWithPreload_hotDataNotCached() throws IOException {
+    verifyApplyWithPreload(true);
   }
 }

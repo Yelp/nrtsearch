@@ -146,17 +146,17 @@ public class NRTReplicaNode extends ReplicaNode {
   }
 
   /**
-   * Apply the page cache policy to copied index files, before they are opened by a reader. Compound
-   * file ranges with the PRELOAD action are preloaded, and then ranges with the EVICT action are
-   * dropped from the page cache. Evicting last drops any data loaded by readahead while preloading
-   * neighboring ranges.
+   * Apply the page cache policy to copied index files, before they are opened by a reader. Ranges
+   * with the EVICT action are dropped from the page cache, compound file ranges with the PRELOAD
+   * action are preloaded, and then EVICT ranges in the compound files that were preloaded are
+   * dropped again, to drop data loaded by readahead. See {@link
+   * PageCachePolicyApplier#applyWithPreload}.
    *
    * @param fileNames copied index file names
    * @param trigger what caused the files to be copied
    */
   public void applyPageCachePolicy(Collection<String> fileNames, PageCacheTrigger trigger) {
-    compoundFilePreloader.preload(fileNames, trigger);
-    pageCachePolicyApplier.apply(fileNames, trigger);
+    pageCachePolicyApplier.applyWithPreload(compoundFilePreloader, fileNames, trigger);
   }
 
   @VisibleForTesting

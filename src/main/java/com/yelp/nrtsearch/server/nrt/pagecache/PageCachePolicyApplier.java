@@ -20,6 +20,7 @@ import com.yelp.nrtsearch.server.config.PageCachePolicyConfig.Action;
 import com.yelp.nrtsearch.server.config.PageCachePolicyConfig.IndexPageCachePolicy;
 import com.yelp.nrtsearch.server.index.DirectoryFactory;
 import com.yelp.nrtsearch.server.monitoring.NrtMetrics;
+import com.yelp.nrtsearch.server.nrt.pagecache.CompoundFilePreloader.PreloadResult;
 import com.yelp.nrtsearch.server.utils.PageCacheUtils;
 import com.yelp.nrtsearch.server.utils.PageCacheUtils.DropStats;
 import com.yelp.nrtsearch.server.utils.PageCacheUtils.FileRange;
@@ -29,8 +30,10 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.lucene.store.Directory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +64,24 @@ public class PageCachePolicyApplier {
    */
   public record ApplyResult(
       int files, long evictedBytes, int failures, long syncNanos, long dropNanos) {}
+
+  private static final ApplyResult EMPTY_RESULT = new ApplyResult(0, 0, 0, 0, 0);
+
+  /**
+   * Result of one eviction pass.
+   *
+   * @param result counts and times for the pass. Failures only count files that are not in the
+   *     known failures given to the pass.
+   * @param failedFileNames names of all files that failed in the pass
+   */
+  @VisibleForTesting
+  record EvictPass(ApplyResult result, Set<String> failedFileNames) {
+    EvictPass {
+      failedFileNames = Set.copyOf(failedFileNames);
+    }
+
+    static final EvictPass EMPTY = new EvictPass(EMPTY_RESULT, Set.of());
+  }
 
   private final String indexName;
   private final Path indexPath;
@@ -129,9 +150,71 @@ public class PageCachePolicyApplier {
    */
   public ApplyResult apply(Collection<String> fileNames, PageCacheTrigger trigger) {
     if (this == NOOP) {
-      return new ApplyResult(0, 0, 0, 0, 0);
+      return EMPTY_RESULT;
     }
     long startNanos = System.nanoTime();
+    ApplyResult result = evictFiles(fileNames, trigger, Set.of()).result();
+    record(result, 0, trigger, System.nanoTime() - startNanos);
+    return result;
+  }
+
+  /**
+   * Evict, preload compound file ranges, and then evict again. Evicting first frees the memory used
+   * by cold data before hot data is preloaded, so preloading does not compete with it. Evicting
+   * again drops any cold data that readahead loaded while preloading. Readahead only reads within
+   * the file being read, so the second pass only covers the compound files that were preloaded, and
+   * is skipped if none were.
+   *
+   * <p>Metrics and the log line are recorded once for the batch. Times include both passes, but not
+   * the preload, which is reported separately. Evicted bytes are from the first pass, since the
+   * second pass covers the same ranges. Failures include files that failed in either pass, counting
+   * each file once.
+   *
+   * @param preloader compound file preloader
+   * @param fileNames names of index files in the directory
+   * @param trigger what caused the policy to be applied
+   * @return result of the first eviction pass, with the time of both passes
+   */
+  public ApplyResult applyWithPreload(
+      CompoundFilePreloader preloader, Collection<String> fileNames, PageCacheTrigger trigger) {
+    if (this == NOOP) {
+      preloader.preload(fileNames, trigger);
+      return EMPTY_RESULT;
+    }
+    long startNanos = System.nanoTime();
+    EvictPass initial = evictFiles(fileNames, trigger, Set.of());
+    PreloadResult preloaded = preloader.preload(fileNames, trigger);
+    EvictPass afterPreload =
+        preloaded.readFileNames().isEmpty()
+            ? EvictPass.EMPTY
+            : evictFiles(preloaded.readFileNames(), trigger, initial.failedFileNames());
+    ApplyResult combined =
+        new ApplyResult(
+            initial.result().files(),
+            initial.result().evictedBytes(),
+            initial.result().failures() + afterPreload.result().failures(),
+            initial.result().syncNanos() + afterPreload.result().syncNanos(),
+            initial.result().dropNanos() + afterPreload.result().dropNanos());
+    long evictNanos = System.nanoTime() - startNanos - preloaded.nanos();
+    record(combined, afterPreload.result().files(), trigger, evictNanos);
+    return combined;
+  }
+
+  /**
+   * Drop the {@link Action#EVICT} ranges of the given files from the page cache, without recording
+   * metrics.
+   *
+   * @param fileNames names of index files in the directory
+   * @param trigger what caused the policy to be applied
+   * @param knownFailures files that already failed in an earlier pass of the same batch. Failures
+   *     of these files are logged at debug level and not counted again. Other failures are logged
+   *     as warnings and counted.
+   * @return result for the files
+   */
+  @VisibleForTesting
+  EvictPass evictFiles(
+      Collection<String> fileNames, PageCacheTrigger trigger, Set<String> knownFailures) {
+    Set<String> failedFileNames = new HashSet<>();
     int files = 0;
     int failures = 0;
     long evictedBytes = 0;
@@ -167,41 +250,62 @@ public class PageCachePolicyApplier {
               toMillis(stats.dropNanos()));
         }
       } catch (IOException | RuntimeException e) {
-        failures++;
-        logger.warn(
-            "Unable to drop index {} file {} from page cache, trigger: {}",
-            indexName,
-            fileName,
-            trigger.label(),
-            e);
+        failedFileNames.add(fileName);
+        if (!knownFailures.contains(fileName)) {
+          failures++;
+          logger.warn(
+              "Unable to drop index {} file {} from page cache, trigger: {}",
+              indexName,
+              fileName,
+              trigger.label(),
+              e);
+        } else {
+          logger.debug(
+              "Unable to drop index {} file {} from page cache again, trigger: {}",
+              indexName,
+              fileName,
+              trigger.label(),
+              e);
+        }
       }
     }
+    return new EvictPass(
+        new ApplyResult(files, evictedBytes, failures, syncNanos, dropNanos), failedFileNames);
+  }
 
-    ApplyResult result = new ApplyResult(files, evictedBytes, failures, syncNanos, dropNanos);
-    if (files > 0 || failures > 0) {
-      NrtMetrics.pageCacheSyncTime
-          .labelValues(indexName, trigger.label())
-          .observe(toMillis(syncNanos));
-      NrtMetrics.pageCacheDropTime
-          .labelValues(indexName, trigger.label())
-          .observe(toMillis(dropNanos));
-      NrtMetrics.pageCacheEvictRangeBytes.labelValues(indexName, trigger.label()).inc(evictedBytes);
-      if (failures > 0) {
-        NrtMetrics.pageCacheEvictionFailures.labelValues(indexName, trigger.label()).inc(failures);
-      }
-      logger.info(
-          "Applied page cache policy for index {}, trigger: {}, files: {}, evicted bytes: {},"
-              + " failures: {}, sync: {} ms, drop: {} ms, total: {} ms",
-          indexName,
-          trigger.label(),
-          files,
-          evictedBytes,
-          failures,
-          toMillis(syncNanos),
-          toMillis(dropNanos),
-          toMillis(System.nanoTime() - startNanos));
+  /** Record metrics and log a summary for one batch of files. */
+  private void record(
+      ApplyResult result, int afterPreloadFiles, PageCacheTrigger trigger, long totalNanos) {
+    if (result.files() == 0 && result.failures() == 0 && afterPreloadFiles == 0) {
+      return;
     }
-    return result;
+    NrtMetrics.pageCacheSyncTime
+        .labelValues(indexName, trigger.label())
+        .observe(toMillis(result.syncNanos()));
+    NrtMetrics.pageCacheDropTime
+        .labelValues(indexName, trigger.label())
+        .observe(toMillis(result.dropNanos()));
+    NrtMetrics.pageCacheEvictRangeBytes
+        .labelValues(indexName, trigger.label())
+        .inc(result.evictedBytes());
+    if (result.failures() > 0) {
+      NrtMetrics.pageCacheEvictionFailures
+          .labelValues(indexName, trigger.label())
+          .inc(result.failures());
+    }
+    logger.info(
+        "Applied page cache policy for index {}, trigger: {}, files: {}, evicted bytes: {},"
+            + " failures: {}, files evicted again after preload: {}, sync: {} ms, drop: {} ms,"
+            + " total: {} ms",
+        indexName,
+        trigger.label(),
+        result.files(),
+        result.evictedBytes(),
+        result.failures(),
+        afterPreloadFiles,
+        toMillis(result.syncNanos()),
+        toMillis(result.dropNanos()),
+        toMillis(totalNanos));
   }
 
   /**
