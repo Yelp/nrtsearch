@@ -15,11 +15,23 @@
  */
 package com.yelp.nrtsearch.server.utils;
 
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assume.assumeTrue;
 
 import com.yelp.nrtsearch.server.utils.PageCacheUtils.FileRange;
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.StructLayout;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -157,30 +169,156 @@ public final class PageCacheTestUtils {
         PageCacheUtils.residentPages(path, range) == pagesInRange(range));
   }
 
-  /** File systems that keep file data in memory, so pages cannot be dropped from the page cache. */
-  private static final Set<String> MEMORY_FILE_SYSTEMS = Set.of("tmpfs", "ramfs");
+  /**
+   * File systems where pages cannot be dropped from the page cache as expected. tmpfs and ramfs
+   * keep file data in memory. On overlayfs, sync_file_range does not write back the underlying
+   * file, so dirty pages are not dropped.
+   */
+  private static final Set<String> DROP_UNSUPPORTED_FILE_SYSTEMS =
+      Set.of("tmpfs", "ramfs", "overlay");
 
   /**
    * Skip the test if page cache operations are not supported, or if the given directory is on a
-   * file system that keeps file data in memory. For example, tmpfs ignores {@code
+   * file system where pages cannot be dropped as expected. For example, tmpfs ignores {@code
    * POSIX_FADV_DONTNEED}.
    */
   public static void assumeDropSupported(Path directory) throws IOException {
     assumeTrue("page cache operations not supported", PageCacheUtils.isSupported());
-    assumeTrue("file system keeps file data in memory: " + directory, isDropSupported(directory));
+    assumeTrue(
+        "file system does not support dropping pages: " + directory, isDropSupported(directory));
   }
 
   /**
    * Get if page cache operations are supported, and the given directory is not on a file system
-   * that keeps file data in memory. This checks the file system type, and does not use {@link
-   * PageCacheUtils#dropFromPageCache}, so a test that depends on it fails, rather than skips, if
-   * dropping pages is broken.
+   * where pages cannot be dropped as expected. This checks the file system type, and does not use
+   * {@link PageCacheUtils#dropFromPageCache}, so a test that depends on it fails, rather than
+   * skips, if dropping pages is broken.
    */
   public static boolean isDropSupported(Path directory) throws IOException {
     if (!PageCacheUtils.isSupported()) {
       return false;
     }
     String type = Files.getFileStore(directory).type();
-    return !MEMORY_FILE_SYSTEMS.contains(type.toLowerCase(Locale.ROOT));
+    return !DROP_UNSUPPORTED_FILE_SYSTEMS.contains(type.toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Page cache state of a file range, from the cachestat system call.
+   *
+   * @param cachedPages pages in the page cache
+   * @param dirtyPages dirty pages
+   * @param writebackPages pages under write back
+   */
+  public record CacheStat(long cachedPages, long dirtyPages, long writebackPages) {}
+
+  /**
+   * Get the page cache state of a file range, using the cachestat system call added in Linux 6.5.
+   *
+   * @param path file path
+   * @param range file range, a zero length means to the end of the file
+   * @return page cache state, or null if cachestat is not available
+   * @throws IOException on error
+   */
+  public static CacheStat cacheStat(Path path, FileRange range) throws IOException {
+    if (!PageCacheUtils.isSupported()) {
+      return null;
+    }
+    try {
+      return CacheStatCall.INSTANCE.cacheStat(path, range);
+    } catch (IOException | RuntimeException | Error e) {
+      throw e;
+    } catch (Throwable t) {
+      throw new IOException(t);
+    }
+  }
+
+  /** Skip the test if the cachestat system call is not available. */
+  public static void assumeCacheStatSupported(Path path) throws IOException {
+    assumeTrue("cachestat is not available", cacheStat(path, new FileRange(0, 0)) != null);
+  }
+
+  private static final class CacheStatCall {
+    // Same value on x86_64 and aarch64
+    private static final long SYS_CACHESTAT = 451;
+    // Same values on x86_64 and aarch64. A seccomp filter that does not know the call may return
+    // EPERM instead of ENOSYS.
+    private static final Set<Integer> UNSUPPORTED_ERRNOS = Set.of(1, 38, 95);
+    private static final int O_RDONLY = 0;
+    private static final int O_CLOEXEC = 0x80000;
+    private static final StructLayout CALL_STATE_LAYOUT = Linker.Option.captureStateLayout();
+    private static final VarHandle ERRNO_HANDLE =
+        CALL_STATE_LAYOUT.varHandle(MemoryLayout.PathElement.groupElement("errno"));
+    static final CacheStatCall INSTANCE = new CacheStatCall();
+
+    private final MethodHandle open;
+    private final MethodHandle close;
+    private final MethodHandle syscall;
+
+    private CacheStatCall() {
+      Linker linker = Linker.nativeLinker();
+      SymbolLookup lookup = linker.defaultLookup();
+      Linker.Option captureErrno = Linker.Option.captureCallState("errno");
+      open =
+          linker.downcallHandle(
+              lookup.find("open").orElseThrow(),
+              FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, JAVA_INT),
+              captureErrno,
+              Linker.Option.firstVariadicArg(2));
+      close =
+          linker.downcallHandle(
+              lookup.find("close").orElseThrow(), FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+      // long syscall(long number, unsigned int fd, struct cachestat_range *range,
+      //              struct cachestat *cstat, unsigned int flags)
+      // syscall reads each argument as a long
+      syscall =
+          linker.downcallHandle(
+              lookup.find("syscall").orElseThrow(),
+              FunctionDescriptor.of(JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG),
+              captureErrno,
+              Linker.Option.firstVariadicArg(1));
+    }
+
+    CacheStat cacheStat(Path path, FileRange range) throws Throwable {
+      try (Arena arena = Arena.ofConfined()) {
+        MemorySegment callState = arena.allocate(CALL_STATE_LAYOUT);
+        int fd =
+            (int)
+                open.invokeExact(
+                    callState, arena.allocateFrom(path.toString()), O_RDONLY | O_CLOEXEC, 0);
+        if (fd < 0) {
+          throw new IOException("open failed for " + path + ", errno: " + errno(callState));
+        }
+        try {
+          // struct cachestat_range { __u64 off; __u64 len; }
+          MemorySegment cacheStatRange = arena.allocate(JAVA_LONG, 2);
+          cacheStatRange.setAtIndex(JAVA_LONG, 0, range.offset());
+          cacheStatRange.setAtIndex(JAVA_LONG, 1, range.length());
+          // struct cachestat { __u64 nr_cache, nr_dirty, nr_writeback, nr_evicted,
+          //                    nr_recently_evicted; }
+          MemorySegment stat = arena.allocate(JAVA_LONG, 5);
+          long ret =
+              (long)
+                  syscall.invokeExact(
+                      callState, SYS_CACHESTAT, (long) fd, cacheStatRange, stat, 0L);
+          if (ret != 0) {
+            int errno = errno(callState);
+            if (UNSUPPORTED_ERRNOS.contains(errno)) {
+              return null;
+            }
+            throw new IOException("cachestat failed for " + path + ", errno: " + errno);
+          }
+          return new CacheStat(
+              stat.getAtIndex(JAVA_LONG, 0),
+              stat.getAtIndex(JAVA_LONG, 1),
+              stat.getAtIndex(JAVA_LONG, 2));
+        } finally {
+          int unused = (int) close.invokeExact(fd);
+        }
+      }
+    }
+
+    private static int errno(MemorySegment callState) {
+      return (int) ERRNO_HANDLE.get(callState, 0L);
+    }
   }
 }
