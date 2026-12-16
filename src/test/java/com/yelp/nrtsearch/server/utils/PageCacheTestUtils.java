@@ -169,31 +169,37 @@ public final class PageCacheTestUtils {
         PageCacheUtils.residentPages(path, range) == pagesInRange(range));
   }
 
-  /** File systems that keep file data in memory, so pages cannot be dropped from the page cache. */
-  private static final Set<String> MEMORY_FILE_SYSTEMS = Set.of("tmpfs", "ramfs");
+  /**
+   * File systems where pages cannot be dropped from the page cache as expected. tmpfs and ramfs
+   * keep file data in memory. On overlayfs, sync_file_range does not write back the underlying
+   * file, so dirty pages are not dropped.
+   */
+  private static final Set<String> DROP_UNSUPPORTED_FILE_SYSTEMS =
+      Set.of("tmpfs", "ramfs", "overlay");
 
   /**
    * Skip the test if page cache operations are not supported, or if the given directory is on a
-   * file system that keeps file data in memory. For example, tmpfs ignores {@code
+   * file system where pages cannot be dropped as expected. For example, tmpfs ignores {@code
    * POSIX_FADV_DONTNEED}.
    */
   public static void assumeDropSupported(Path directory) throws IOException {
     assumeTrue("page cache operations not supported", PageCacheUtils.isSupported());
-    assumeTrue("file system keeps file data in memory: " + directory, isDropSupported(directory));
+    assumeTrue(
+        "file system does not support dropping pages: " + directory, isDropSupported(directory));
   }
 
   /**
    * Get if page cache operations are supported, and the given directory is not on a file system
-   * that keeps file data in memory. This checks the file system type, and does not use {@link
-   * PageCacheUtils#dropFromPageCache}, so a test that depends on it fails, rather than skips, if
-   * dropping pages is broken.
+   * where pages cannot be dropped as expected. This checks the file system type, and does not use
+   * {@link PageCacheUtils#dropFromPageCache}, so a test that depends on it fails, rather than
+   * skips, if dropping pages is broken.
    */
   public static boolean isDropSupported(Path directory) throws IOException {
     if (!PageCacheUtils.isSupported()) {
       return false;
     }
     String type = Files.getFileStore(directory).type();
-    return !MEMORY_FILE_SYSTEMS.contains(type.toLowerCase(Locale.ROOT));
+    return !DROP_UNSUPPORTED_FILE_SYSTEMS.contains(type.toLowerCase(Locale.ROOT));
   }
 
   /**

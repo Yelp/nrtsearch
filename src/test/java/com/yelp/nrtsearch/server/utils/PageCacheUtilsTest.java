@@ -255,10 +255,15 @@ public class PageCacheUtilsTest {
       PageCacheTestUtils.assumeCacheStatSupported(path);
       writeFully(channel, data);
       // the kernel writes back dirty pages on its own after about 30 seconds
-      PageCacheTestUtils.CacheStat before = PageCacheTestUtils.cacheStat(path, firstHalf);
-      assumeTrue("pages already written back: " + before, before.dirtyPages() > 0);
+      PageCacheTestUtils.CacheStat before =
+          PageCacheTestUtils.cacheStat(path, new FileRange(0, size));
+      assumeTrue("pages already written back: " + before, before.dirtyPages() == 2 * halfPages);
 
       file.startWriteback(firstHalf);
+      // data outside the range is not written back. Check right away, so the kernel flusher is
+      // unlikely to have run since the file was checked as dirty.
+      PageCacheTestUtils.CacheStat other = PageCacheTestUtils.cacheStat(path, secondHalf);
+      assertEquals("second half: " + other, halfPages, other.dirtyPages());
       // write back runs in the background, wait for the range to be clean
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
       PageCacheTestUtils.CacheStat stat = PageCacheTestUtils.cacheStat(path, firstHalf);
@@ -268,11 +273,6 @@ public class PageCacheUtilsTest {
       }
       assertEquals("first half: " + stat, 0, stat.dirtyPages());
       assertEquals("first half: " + stat, 0, stat.writebackPages());
-      // write back does not drop pages, but clean pages may be reclaimed under memory pressure
-      assertTrue("first half: " + stat, stat.cachedPages() <= halfPages);
-      // data outside the range is not written back, unless the kernel flusher ran meanwhile
-      PageCacheTestUtils.CacheStat other = PageCacheTestUtils.cacheStat(path, secondHalf);
-      assertTrue("second half: " + other, other.dirtyPages() > 0);
     }
   }
 

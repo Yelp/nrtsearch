@@ -138,6 +138,8 @@ public final class PageCacheUtils {
    * through another handle while it is open, and the handle follows the file if it is renamed. An
    * open handle keeps a deleted file from being freed until it is closed. This class is not thread
    * safe, but may be used by different threads one at a time, if each use happens before the next.
+   * This includes {@link #close()}, which must not run during another call, since the file
+   * descriptor may then be reused for another file.
    */
   public static final class PageCacheFile implements Closeable {
     private final Path path;
@@ -159,8 +161,12 @@ public final class PageCacheUtils {
     /**
      * Start writing back the dirty pages in a range. This does not wait for the write back I/O to
      * complete, but may still block while it is submitted, such as when the device queue is full or
-     * the file system allocates blocks. Pages already under write back are not written again. The
-     * range is expanded to the containing pages. An empty range is ignored.
+     * the file system allocates blocks. Write back covers the cached blocks that overlap the range,
+     * so it can extend past the range edges to the edges of those blocks. A block is a page, or on
+     * kernels with large folios, a folio of one or more pages. Pages already under write back are
+     * not written again, including pages written to again since their write back started. A later
+     * {@link #drop(List)} of the range waits for the write back, and writes back those pages. An
+     * empty range is ignored.
      *
      * @param range file range to write back
      * @throws IOException on error, or if the file is closed
