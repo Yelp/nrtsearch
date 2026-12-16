@@ -175,3 +175,17 @@ The REST gateway forwards the HTTP ``Authorization`` header, so API keys need no
      - Name to verify in the server certificate, if it isn't ``localhost``.
    * - NRTSEARCH_GATEWAY_HTTPS_CERT_FILE, NRTSEARCH_GATEWAY_HTTPS_KEY_FILE
      - Serve HTTPS instead of HTTP.
+
+Performance
+-----------
+
+TLS adds a fixed cost per request and per byte replicated. Measured over loopback on a laptop, which makes these upper bounds since there is no network latency to absorb them:
+
+- Searches: about 0.04 ms added at p50 (0.41 to 0.45 ms). API-key auth adds little on top.
+- Replication: 10-15% lower throughput (about 220 to 190 MB/s).
+
+To measure your own hardware, run the benchmark, which prints a table and writes ``build/reports/tls-benchmark.md``:
+
+.. code-block:: bash
+
+  ./gradlew :test '-PincludePerfTests=*' --tests '*.TlsBenchmark'
