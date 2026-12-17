@@ -233,6 +233,7 @@ test {
         if (!project.hasProperty('includePerfTests')) {
             exclude '**/YelpReviewsTest.class'
             exclude '**/MergeBehaviorTests.class'
+            exclude '**/TlsBenchmark.class'
             exclude '**/IncrementalDataCleanupCommandTest.class'
             exclude '**/CleanupDataCommandTest.class'
             filter {
