@@ -551,12 +551,11 @@ public class NrtsearchServer {
         List<Plugin> plugins)
         throws IOException {
 
-      checkHighAvailabilityAvailable(configuration);
       DeadlineUtils.setCancellationEnabled(configuration.getDeadlineCancellation());
 
       initQueryCache(configuration);
       initMaxClauseCount(configuration);
-      initExtendableComponents(configuration, plugins);
+      initExtendableComponents(configuration, remoteBackend, plugins);
 
       this.globalState = GlobalState.createState(configuration, remoteBackend, executorFactory);
 
@@ -676,26 +675,13 @@ public class NrtsearchServer {
       IndexSearcher.setDefaultQueryCache(queryCache);
     }
 
-    /**
-     * High availability indexing is still being built, so refuse to start with it enabled rather
-     * than run part of it.
-     *
-     * @param configuration server configuration
-     * @throws IllegalStateException if {@code highAvailability.enabled} is true
-     */
-    private static void checkHighAvailabilityAvailable(NrtsearchConfig configuration) {
-      // TODO(HA task 1.2): remove this gate when the built-in S3 lease and lease elector are added
-      if (configuration.getHighAvailabilityConfig().isEnabled()) {
-        throw new IllegalStateException("High availability is not available in this build yet");
-      }
-    }
-
     @VisibleForTesting
     static void initMaxClauseCount(NrtsearchConfig configuration) {
       IndexSearcher.setMaxClauseCount(configuration.getMaxClauseCount());
     }
 
-    private void initExtendableComponents(NrtsearchConfig configuration, List<Plugin> plugins) {
+    private void initExtendableComponents(
+        NrtsearchConfig configuration, RemoteBackend remoteBackend, List<Plugin> plugins) {
       // this block should be in alphabetical order
       AnalyzerCreator.initialize(configuration, plugins);
       BlenderCreator.initialize(configuration, plugins);
@@ -706,7 +692,7 @@ public class NrtsearchServer {
       FileCompressorCreator.initialize(configuration, plugins);
       HighlighterService.initialize(configuration, plugins);
       HitsLoggerCreator.initialize(configuration, plugins);
-      PrimaryLeaseCreator.initialize(configuration, plugins);
+      PrimaryLeaseCreator.initialize(configuration, remoteBackend, plugins);
       RescorerCreator.initialize(configuration, plugins);
       ScriptService.initialize(configuration, plugins);
       SimilarityCreator.initialize(configuration, plugins);

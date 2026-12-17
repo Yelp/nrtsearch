@@ -217,7 +217,7 @@ public class NrtsearchConfig {
     securityConfig = SecurityConfig.fromConfig(configReader);
     highAvailabilityConfig = HighAvailabilityConfig.fromConfig(configReader);
     if (highAvailabilityConfig.isEnabled()) {
-      checkHighAvailabilityIdentity(nodeName, hostName);
+      checkHighAvailabilityIdentity(nodeName, hostName, serviceName);
     }
 
     List<String> indicesWithOverrides = configReader.getKeysOrEmpty("indexLiveSettingsOverrides");
@@ -489,9 +489,11 @@ public class NrtsearchConfig {
 
   /**
    * With high availability on, other processes find this one by its nodeName and hostName, so
-   * neither may be blank (an unset {@code ${VAR}} is blank) or the default.
+   * neither may be blank (an unset {@code ${VAR}} is blank) or the default. The lease is stored
+   * under the serviceName, so it may not be blank or the default either.
    */
-  private static void checkHighAvailabilityIdentity(String nodeName, String hostName) {
+  private static void checkHighAvailabilityIdentity(
+      String nodeName, String hostName, String serviceName) {
     if (nodeName.isBlank() || DEFAULT_NODE_NAME.equals(nodeName)) {
       throw new IllegalArgumentException(
           "High availability requires a nodeName unique to each process; it must not be blank"
@@ -504,6 +506,14 @@ public class NrtsearchConfig {
           "High availability requires a hostName other processes can reach; it must not be"
               + " blank or the default \""
               + DEFAULT_HOSTNAME
+              + "\"");
+    }
+    if (serviceName.isBlank() || DEFAULT_SERVICE_NAME.equals(serviceName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a serviceName not used by any other service in the bucket;"
+              + " it must not be blank"
+              + " or the default \""
+              + DEFAULT_SERVICE_NAME
               + "\"");
     }
   }
