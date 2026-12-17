@@ -40,6 +40,10 @@ public class ReplicationServerClient implements Closeable {
   public static final int MAX_MESSAGE_BYTES_SIZE = 1 * 1024 * 1024 * 1024;
   public static final int FILE_UPDATE_INTERVAL_MS = 10 * 1000; // 10 seconds
   public static final long NO_DEADLINE = 0;
+  // Primary-side keepalive on the replication channel. The replica's replication server must
+  // permit pings at least this often, see NrtsearchConfig#getReplicationPermitKeepAliveTimeSec.
+  public static final int REPLICATION_KEEP_ALIVE_TIME_SEC = 60;
+  public static final int REPLICATION_KEEP_ALIVE_TIMEOUT_SEC = 10;
 
   private static final ObjectMapper OBJECT_MAPPER =
       new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -119,8 +123,8 @@ public class ReplicationServerClient implements Closeable {
   static void setKeepAlive(ManagedChannelBuilder<?> managedChannelBuilder, boolean useKeepAlive) {
     if (useKeepAlive) {
       managedChannelBuilder
-          .keepAliveTime(1, TimeUnit.MINUTES)
-          .keepAliveTimeout(10, TimeUnit.SECONDS)
+          .keepAliveTime(REPLICATION_KEEP_ALIVE_TIME_SEC, TimeUnit.SECONDS)
+          .keepAliveTimeout(REPLICATION_KEEP_ALIVE_TIMEOUT_SEC, TimeUnit.SECONDS)
           .keepAliveWithoutCalls(true);
     }
   }

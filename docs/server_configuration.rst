@@ -112,6 +112,11 @@ Example server configuration
      - If enabled, the primary will enable keepAlive on the replication channel with keepAliveTime 1 minute and keepAliveTimeout 10 seconds. Replicas ignore this option.
      - false
 
+   * - replicationPermitKeepAliveTimeSec
+     - int
+     - Minimum interval in seconds between client keepalive pings that the replication server permits. Pings without active calls are also permitted. Clients that ping more often are sent GOAWAY ENHANCE_YOUR_CALM ("too_many_pings"), which closes in flight replication streams. Must be > 0, and must be <= the primary's replication keepAliveTime (60 seconds, see useKeepAliveForReplication). The default is below 60 to leave headroom for timer jitter.
+     - 30
+
    * - newNRTPointDeadlineMs
      - long
      - Deadline in milliseconds for the primary to notify a replica of a new NRT point. A replica that does not respond within this time is removed from the primary's replica list, and re-registers through its keep alive thread if it recovers. This prevents a hung replica from blocking primary refreshes and commits. Should be larger than replicationRpcDeadlineMs, since the replica fetches the copy state from the primary while handling the request. Set to <= 0 to disable.

@@ -302,7 +302,7 @@ public class TestServer {
             configuration, remoteBackend, prometheusRegistry, executorFactory, plugins);
 
     replicationServer =
-        ServerBuilder.forPort(0)
+        NrtsearchServer.configureReplicationServer(ServerBuilder.forPort(0), configuration)
             .addService(
                 new ReplicationServerImpl(
                     serverImpl.getGlobalState(), configuration.getVerifyReplicationIndexId()))

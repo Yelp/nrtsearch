@@ -270,7 +270,7 @@ public class ReplicationServerClientTest {
         .thenReturn(managedChannelBuilder);
 
     ReplicationServerClient.setKeepAlive(managedChannelBuilder, true);
-    verify(managedChannelBuilder).keepAliveTime(1, TimeUnit.MINUTES);
+    verify(managedChannelBuilder).keepAliveTime(60, TimeUnit.SECONDS);
     verify(managedChannelBuilder).keepAliveTimeout(10, TimeUnit.SECONDS);
     verify(managedChannelBuilder).keepAliveWithoutCalls(true);
   }

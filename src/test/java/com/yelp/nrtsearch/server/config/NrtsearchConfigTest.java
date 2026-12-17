@@ -16,14 +16,21 @@
 package com.yelp.nrtsearch.server.config;
 
 import static org.junit.Assert.*;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.protobuf.DoubleValue;
 import com.google.protobuf.Int32Value;
 import com.yelp.nrtsearch.server.grpc.IndexLiveSettings;
+import com.yelp.nrtsearch.server.grpc.NrtsearchServer;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
 import com.yelp.nrtsearch.server.index.DirectoryFactory;
+import io.grpc.ServerBuilder;
 import java.io.ByteArrayInputStream;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.apache.lucene.store.IOContext;
 import org.junit.Test;
 
@@ -419,5 +426,69 @@ public class NrtsearchConfigTest {
     // hostName left unset falls back to the default localhost
     assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"");
     assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"", "hostName: \"\"");
+  }
+
+  @Test
+  public void testReplicationPermitKeepAliveTimeDefault() {
+    NrtsearchConfig luceneConfig = getForConfig("nodeName: \"server_foo\"");
+    assertEquals(
+        NrtsearchConfig.DEFAULT_REPLICATION_PERMIT_KEEP_ALIVE_TIME_SEC,
+        luceneConfig.getReplicationPermitKeepAliveTimeSec());
+    assertEquals(30, luceneConfig.getReplicationPermitKeepAliveTimeSec());
+  }
+
+  @Test
+  public void testReplicationPermitKeepAliveTimeOverride() {
+    String config =
+        String.join("\n", "nodeName: \"server_foo\"", "replicationPermitKeepAliveTimeSec: 45");
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    assertEquals(45, luceneConfig.getReplicationPermitKeepAliveTimeSec());
+  }
+
+  @Test
+  public void testReplicationPermitKeepAliveTimeInvalid() {
+    for (String value : new String[] {"0", "-1"}) {
+      String config =
+          String.join(
+              "\n", "nodeName: \"server_foo\"", "replicationPermitKeepAliveTimeSec: " + value);
+      IllegalArgumentException e =
+          assertThrows(IllegalArgumentException.class, () -> getForConfig(config));
+      assertTrue(e.getMessage(), e.getMessage().contains("replicationPermitKeepAliveTimeSec"));
+    }
+  }
+
+  /**
+   * The replica must permit pings at least as often as the primary sends them, otherwise it answers
+   * with GOAWAY ENHANCE_YOUR_CALM "too_many_pings".
+   */
+  @Test
+  public void testDefaultPermitKeepAliveTimeWithinClientKeepAliveTime() {
+    assertTrue(
+        NrtsearchConfig.DEFAULT_REPLICATION_PERMIT_KEEP_ALIVE_TIME_SEC
+            <= ReplicationServerClient.REPLICATION_KEEP_ALIVE_TIME_SEC);
+  }
+
+  @Test
+  @SuppressWarnings("rawtypes")
+  public void testConfigureReplicationServerDefault() {
+    ServerBuilder builder = mock(ServerBuilder.class, RETURNS_SELF);
+    NrtsearchConfig luceneConfig = getForConfig("nodeName: \"server_foo\"");
+    assertSame(builder, NrtsearchServer.configureReplicationServer(builder, luceneConfig));
+    verify(builder).permitKeepAliveTime(30, TimeUnit.SECONDS);
+    verify(builder).permitKeepAliveWithoutCalls(true);
+    verifyNoMoreInteractions(builder);
+  }
+
+  @Test
+  @SuppressWarnings("rawtypes")
+  public void testConfigureReplicationServerOverride() {
+    ServerBuilder builder = mock(ServerBuilder.class, RETURNS_SELF);
+    String config =
+        String.join("\n", "nodeName: \"server_foo\"", "replicationPermitKeepAliveTimeSec: 45");
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    assertSame(builder, NrtsearchServer.configureReplicationServer(builder, luceneConfig));
+    verify(builder).permitKeepAliveTime(45, TimeUnit.SECONDS);
+    verify(builder).permitKeepAliveWithoutCalls(true);
+    verifyNoMoreInteractions(builder);
   }
 }
