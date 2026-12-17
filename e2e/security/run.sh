@@ -43,6 +43,8 @@ helm upgrade --install cert-manager jetstack/cert-manager -n cert-manager --crea
   --version $CERT_MANAGER_VERSION --set crds.enabled=true --wait --timeout 5m > /dev/null || die "cert-manager install"
 kubectl delete namespace $NS --ignore-not-found --wait > /dev/null
 kubectl create namespace $NS > /dev/null
+# The webhook can refuse requests for a short while after its pod is ready.
+for i in $(seq 1 30); do kubectl -n $NS apply -f "$HERE/manifests/certs.yaml" > /dev/null 2>&1 && break; sleep 2; done
 kubectl -n $NS apply -f "$HERE/manifests/certs.yaml" > /dev/null || die "apply certs"
 kubectl -n $NS wait certificate --all --for=condition=Ready --timeout=120s > /dev/null || die "certificates not ready"
 

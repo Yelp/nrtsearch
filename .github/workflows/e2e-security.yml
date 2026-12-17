@@ -1,0 +1,71 @@
+# Security end-to-end test (e2e/security/run.sh) on a kind cluster with cert-manager.
+# Runs nightly, on demand, and on PRs that touch security code. Not part of the main build.
+name: Security e2e
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - "src/main/java/com/yelp/nrtsearch/server/security/**"
+      - "src/main/java/com/yelp/nrtsearch/server/auth/**"
+      - "src/main/java/com/yelp/nrtsearch/server/config/SecurityConfig.java"
+      - "src/main/java/com/yelp/nrtsearch/server/monitoring/TlsMetrics.java"
+      - "src/main/java/com/yelp/nrtsearch/server/grpc/NrtsearchServer.java"
+      - "src/main/java/com/yelp/nrtsearch/server/grpc/NrtsearchClient.java"
+      - "src/main/java/com/yelp/nrtsearch/server/grpc/ReplicationServerClient.java"
+      - "src/main/java/com/yelp/nrtsearch/tools/cli/**"
+      - "clientlib/src/main/java/com/yelp/nrtsearch/server/grpc/*Credentials.java"
+      - "gradle/libs.versions.toml"
+      - "e2e/security/**"
+      - ".github/workflows/e2e-security.yml"
+
+concurrency:
+  group: e2e-security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+          cache: gradle
+      # cert-manager v1.16 supports Kubernetes 1.25 to 1.32.
+      - uses: helm/kind-action@v1
+        with:
+          version: v0.26.0
+          node_image: kindest/node:v1.31.4@sha256:2cb39f7295fe7eafee0842b1052a599a4fb0f8bcf3f83d96c7f4864c357c6c30
+          cluster_name: e2e
+      - name: Run e2e/security/run.sh
+        run: KIND_CLUSTER=e2e e2e/security/run.sh
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-security-logs
+          path: e2e/security/out/
+      # One open issue per failure streak: later failures comment on it.
+      - name: Report nightly failure
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly security e2e failed"
+          issue=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" -R "$GITHUB_REPOSITORY" --body "Failed again: $RUN"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "Run: $RUN. Logs are in the run's e2e-security-logs artifact."
+          fi
