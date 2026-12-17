@@ -66,6 +66,8 @@ public class NrtsearchConfig {
   static final long DEFAULT_INITIAL_SYNC_MAX_TIME_MS = 600000; // 10m
   static final long DEFAULT_NEW_NRT_POINT_DEADLINE_MS = 30000; // 30s
   static final long DEFAULT_REPLICATION_RPC_DEADLINE_MS = 10000; // 10s
+  // Below the primary's 60s client keepalive time to leave headroom for timer jitter.
+  public static final int DEFAULT_REPLICATION_PERMIT_KEEP_ALIVE_TIME_SEC = 30;
   private static final int DEFAULT_MAX_CLAUSE_COUNT = 1024;
   private final int port;
   private final int replicationPort;
@@ -112,6 +114,7 @@ public class NrtsearchConfig {
   private final int lowPriorityCopyPercentage;
   private final boolean verifyReplicationIndexId;
   private final boolean useKeepAliveForReplication;
+  private final int replicationPermitKeepAliveTimeSec;
   private final long newNRTPointDeadlineMs;
   private final long replicationRpcDeadlineMs;
   private final DirectoryFactory.MMapGrouping mmapGrouping;
@@ -194,6 +197,14 @@ public class NrtsearchConfig {
     lowPriorityCopyPercentage = configReader.getInteger("lowPriorityCopyPercentage", 0);
     verifyReplicationIndexId = configReader.getBoolean("verifyReplicationIndexId", true);
     useKeepAliveForReplication = configReader.getBoolean("useKeepAliveForReplication", false);
+    replicationPermitKeepAliveTimeSec =
+        configReader.getInteger(
+            "replicationPermitKeepAliveTimeSec", DEFAULT_REPLICATION_PERMIT_KEEP_ALIVE_TIME_SEC);
+    if (replicationPermitKeepAliveTimeSec <= 0) {
+      throw new IllegalArgumentException(
+          "replicationPermitKeepAliveTimeSec must be > 0, got: "
+              + replicationPermitKeepAliveTimeSec);
+    }
     newNRTPointDeadlineMs =
         configReader.getLong("newNRTPointDeadlineMs", DEFAULT_NEW_NRT_POINT_DEADLINE_MS);
     replicationRpcDeadlineMs =
@@ -418,6 +429,16 @@ public class NrtsearchConfig {
 
   public boolean getUseKeepAliveForReplication() {
     return useKeepAliveForReplication;
+  }
+
+  /**
+   * Get the minimum keepalive ping interval, in seconds, that the replication server permits from
+   * clients. Pings arriving more often than this are answered with GOAWAY ENHANCE_YOUR_CALM
+   * "too_many_pings". Must be <= the primary's client keepalive time ({@link
+   * ReplicationServerClient#REPLICATION_KEEP_ALIVE_TIME_SEC}).
+   */
+  public int getReplicationPermitKeepAliveTimeSec() {
+    return replicationPermitKeepAliveTimeSec;
   }
 
   /**

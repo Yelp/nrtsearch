@@ -209,7 +209,8 @@ public class NrtsearchServer {
       replicationServer = buildTlsReplicationServer(globalState).start();
     } else if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
       replicationServer =
-          NettyServerBuilder.forPort(configuration.getReplicationPort())
+          configureReplicationServer(
+                  NettyServerBuilder.forPort(configuration.getReplicationPort()), configuration)
               .addService(
                   new ReplicationServerImpl(
                       globalState, configuration.getVerifyReplicationIndexId()))
@@ -224,7 +225,8 @@ public class NrtsearchServer {
               .start();
     } else {
       replicationServer =
-          ServerBuilder.forPort(configuration.getReplicationPort())
+          configureReplicationServer(
+                  ServerBuilder.forPort(configuration.getReplicationPort()), configuration)
               .addService(
                   new ReplicationServerImpl(
                       globalState, configuration.getVerifyReplicationIndexId()))
@@ -345,7 +347,9 @@ public class NrtsearchServer {
             .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE)
             .build();
     if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
-      return NettyServerBuilder.forPort(configuration.getReplicationPort(), credentials)
+      return configureReplicationServer(
+              NettyServerBuilder.forPort(configuration.getReplicationPort(), credentials),
+              configuration)
           .addService(
               new ReplicationServerImpl(globalState, configuration.getVerifyReplicationIndexId()))
           .executor(executorFactory.getExecutor(ExecutorFactory.ExecutorType.REPLICATIONSERVER))
@@ -357,12 +361,38 @@ public class NrtsearchServer {
               configuration.getMaxConnectionAgeGraceForReplication(), TimeUnit.SECONDS)
           .build();
     }
-    return Grpc.newServerBuilderForPort(configuration.getReplicationPort(), credentials)
+    return configureReplicationServer(
+            Grpc.newServerBuilderForPort(configuration.getReplicationPort(), credentials),
+            configuration)
         .addService(
             new ReplicationServerImpl(globalState, configuration.getVerifyReplicationIndexId()))
         .executor(executorFactory.getExecutor(ExecutorFactory.ExecutorType.REPLICATIONSERVER))
         .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
         .build();
+  }
+
+  /**
+   * Apply keepalive enforcement settings to a replication server builder. Primaries ping replicas
+   * every {@link ReplicationServerClient#REPLICATION_KEEP_ALIVE_TIME_SEC} seconds, including when
+   * there are no active calls, when useKeepAliveForReplication is enabled. Without this, the grpc
+   * defaults (5 minutes, no pings without calls) cause the server to respond with GOAWAY
+   * ENHANCE_YOUR_CALM "too_many_pings", killing in flight replication streams.
+   *
+   * <p>The builder methods are called for their side effect and the original builder is returned,
+   * so this works for both concrete builders (NettyServerBuilder) and wildcard typed builders
+   * ({@code ServerBuilder<?>}).
+   *
+   * @param builder replication server builder
+   * @param configuration server configuration
+   * @return the same builder
+   */
+  @VisibleForTesting
+  public static <T extends ServerBuilder<?>> T configureReplicationServer(
+      T builder, NrtsearchConfig configuration) {
+    builder.permitKeepAliveTime(
+        configuration.getReplicationPermitKeepAliveTimeSec(), TimeUnit.SECONDS);
+    builder.permitKeepAliveWithoutCalls(true);
+    return builder;
   }
 
   /** Plaintext keeps the original builder; TLS only changes how the builder is created. */
