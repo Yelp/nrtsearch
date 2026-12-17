@@ -85,6 +85,7 @@ import com.yelp.nrtsearch.server.handler.WriteNRTPointHandler;
 import com.yelp.nrtsearch.server.handler.stream.SearchStreamHandler;
 import com.yelp.nrtsearch.server.highlights.HighlighterService;
 import com.yelp.nrtsearch.server.ingestion.IngestionPluginUtils;
+import com.yelp.nrtsearch.server.ingestion.Ingestor;
 import com.yelp.nrtsearch.server.lease.PrimaryLeaseCreator;
 import com.yelp.nrtsearch.server.logging.HitsLoggerCreator;
 import com.yelp.nrtsearch.server.modules.NrtsearchModule;
@@ -141,11 +142,17 @@ import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.QueryCache;
 import org.slf4j.Logger;
@@ -263,6 +270,10 @@ public class NrtsearchServer {
 
   @VisibleForTesting
   public void stop() {
+    // Stop ingestion first, so ingestor threads don't outlive the server or write during shutdown.
+    if (serverImpl != null) {
+      serverImpl.stopIngestors();
+    }
     if (server != null) {
       server.shutdown();
     }
@@ -480,6 +491,8 @@ public class NrtsearchServer {
     private final JsonFormat.Printer protoMessagePrinter =
         JsonFormat.printer().omittingInsignificantWhitespace();
     private final GlobalState globalState;
+    private static final Duration INGESTOR_STOP_TIMEOUT = Duration.ofSeconds(10);
+    private final List<Ingestor> ingestors = new ArrayList<>();
 
     private final AddDocumentHandler addDocumentHandler;
     private final BackupWarmingQueriesHandler backupWarmingQueriesHandler;
@@ -588,6 +601,52 @@ public class NrtsearchServer {
       updateFieldsHandler = new UpdateFieldsHandler(globalState);
     }
 
+    /**
+     * Stop the ingestors started by ingestion plugins, in parallel. Waits at most {@link
+     * #INGESTOR_STOP_TIMEOUT} in total, so a slow or hung ingestor can't block shutdown, and a
+     * failure doesn't stop the others. A stop() still running at the deadline isn't interrupted.
+     */
+    void stopIngestors() {
+      if (ingestors.isEmpty()) {
+        return;
+      }
+      ExecutorService stopper =
+          Executors.newCachedThreadPool(
+              r -> {
+                Thread t = new Thread(r, "ingestor-stop");
+                t.setDaemon(true);
+                return t;
+              });
+      List<Future<?>> stops = new ArrayList<>();
+      for (Ingestor ingestor : ingestors) {
+        stops.add(
+            stopper.submit(
+                () -> {
+                  ingestor.stop();
+                  return null;
+                }));
+      }
+      long deadline = System.nanoTime() + INGESTOR_STOP_TIMEOUT.toNanos();
+      try {
+        for (Future<?> stop : stops) {
+          try {
+            stop.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+          } catch (TimeoutException e) {
+            logger.warn(
+                "Ingestor didn't stop within {}; continuing shutdown", INGESTOR_STOP_TIMEOUT);
+          } catch (ExecutionException e) {
+            logger.warn("Failed to stop ingestor", e.getCause());
+          }
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } finally {
+        // Don't interrupt a slow stop(): that could interrupt index writes. Its daemon thread ends
+        // with the JVM, as ingestion threads always have.
+        stopper.shutdown();
+      }
+    }
+
     /** Release resources held by handlers that own background threads. */
     void shutdown() {
       searchStreamHandler.shutdown();
@@ -597,7 +656,7 @@ public class NrtsearchServer {
         throws IOException {
       for (Plugin plugin : plugins) {
         if (plugin instanceof IngestionPlugin ingestionPlugin) {
-          IngestionPluginUtils.initializeAndStart(ingestionPlugin, globalState);
+          ingestors.add(IngestionPluginUtils.initializeAndStart(ingestionPlugin, globalState));
         }
       }
     }
