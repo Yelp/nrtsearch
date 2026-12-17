@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.index;
 
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import com.yelp.nrtsearch.server.config.IndexPreloadConfig;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.field.FieldDef;
 import com.yelp.nrtsearch.server.field.IndexableFieldDef.FacetValueType;
@@ -30,6 +31,9 @@ import com.yelp.nrtsearch.server.monitoring.WarmingMetrics;
 import com.yelp.nrtsearch.server.nrt.NRTPrimaryNode;
 import com.yelp.nrtsearch.server.nrt.NRTReplicaNode;
 import com.yelp.nrtsearch.server.nrt.NrtDataManager;
+import com.yelp.nrtsearch.server.nrt.pagecache.CompoundFilePreloader;
+import com.yelp.nrtsearch.server.nrt.pagecache.PageCachePolicyApplier;
+import com.yelp.nrtsearch.server.nrt.pagecache.PageCacheTrigger;
 import com.yelp.nrtsearch.server.search.MyIndexSearcher;
 import com.yelp.nrtsearch.server.utils.FileUtils;
 import com.yelp.nrtsearch.server.utils.HostPort;
@@ -483,6 +487,27 @@ public class ShardState implements Closeable {
     }
   }
 
+  /**
+   * Preload the compound file sub-file ranges with the PRELOAD action, for existing or restored
+   * index files. Compound files are excluded from the MMapDirectory preload predicate, since it can
+   * only preload whole files.
+   */
+  private void preloadCompoundFiles(
+      IndexState indexState, Path indexDirFile, IndexPreloadConfig preloadConfig)
+      throws IOException {
+    CompoundFilePreloader preloader =
+        createCompoundFilePreloader(indexState, indexDirFile, preloadConfig);
+    if (preloader != CompoundFilePreloader.NOOP) {
+      preloader.preload(List.of(indexDir.listAll()), PageCacheTrigger.STARTUP);
+    }
+  }
+
+  private CompoundFilePreloader createCompoundFilePreloader(
+      IndexState indexState, Path indexDirFile, IndexPreloadConfig preloadConfig) {
+    return CompoundFilePreloader.create(
+        indexState.getName(), indexDirFile, indexDir, preloadConfig.getPolicy());
+  }
+
   /** Start the searcher pruning thread. */
   private void startSearcherPruningThread(CountDownLatch shutdownNow) {
     // nocommit make one thread in GlobalState
@@ -572,6 +597,8 @@ public class ShardState implements Closeable {
       throw new IllegalStateException("index \"" + name + "\" was already started");
     }
     IndexState indexState = indexStateManager.getCurrent();
+    IndexPreloadConfig preloadConfig =
+        indexState.getGlobalState().getConfiguration().getPreloadConfig(indexState.getName());
 
     try {
       Path indexDirFile = rootDir.resolve(INDEX_DATA_DIR_NAME);
@@ -582,8 +609,7 @@ public class ShardState implements Closeable {
       origIndexDir =
           indexState
               .getDirectoryFactory()
-              .open(
-                  indexDirFile, indexState.getGlobalState().getConfiguration().getPreloadConfig());
+              .open(indexDirFile, preloadConfig.withCompoundFileRanges());
 
       // nocommit don't allow RAMDir
       // nocommit remove NRTCachingDir too?
@@ -598,6 +624,7 @@ public class ShardState implements Closeable {
       } else {
         indexDir = origIndexDir;
       }
+      preloadCompoundFiles(indexState, indexDirFile, preloadConfig);
 
       // Rather than rely on IndexWriter/TaxonomyWriter to
       // figure out if an index is new or not by passing
@@ -614,10 +641,7 @@ public class ShardState implements Closeable {
       }
 
       Path taxoDirFile = rootDir.resolve(TAXONOMY_DATA_DIR_NAME);
-      taxoDir =
-          indexState
-              .getDirectoryFactory()
-              .open(taxoDirFile, indexState.getGlobalState().getConfiguration().getPreloadConfig());
+      taxoDir = indexState.getDirectoryFactory().open(taxoDirFile, preloadConfig);
 
       taxoSnapshots =
           new PersistentSnapshotDeletionPolicy(
@@ -703,6 +727,8 @@ public class ShardState implements Closeable {
       throw new IllegalStateException("index \"" + name + "\" was already started");
     }
     IndexState indexState = indexStateManager.getCurrent();
+    IndexPreloadConfig preloadConfig =
+        indexState.getGlobalState().getConfiguration().getPreloadConfig(indexState.getName());
     // nocommit share code better w/ start and startReplica!
 
     try {
@@ -714,8 +740,7 @@ public class ShardState implements Closeable {
       origIndexDir =
           indexState
               .getDirectoryFactory()
-              .open(
-                  indexDirFile, indexState.getGlobalState().getConfiguration().getPreloadConfig());
+              .open(indexDirFile, preloadConfig.withCompoundFileRanges());
 
       if (!(origIndexDir instanceof MMapDirectory)) {
         double maxMergeSizeMB = indexState.getNrtCachingDirectoryMaxMergeSizeMB();
@@ -728,6 +753,7 @@ public class ShardState implements Closeable {
       } else {
         indexDir = origIndexDir;
       }
+      preloadCompoundFiles(indexState, indexDirFile, preloadConfig);
 
       // Rather than rely on IndexWriter/TaxonomyWriter to
       // figure out if an index is new or not by passing
@@ -939,7 +965,11 @@ public class ShardState implements Closeable {
       }
       nrtDataManager.restoreIfNeeded(indexDirFile, configuration.getIsolatedReplicaConfig());
       origIndexDir =
-          indexState.getDirectoryFactory().open(indexDirFile, configuration.getPreloadConfig());
+          indexState
+              .getDirectoryFactory()
+              .open(
+                  indexDirFile,
+                  configuration.getPreloadConfig(indexState.getName()).withCompoundFileRanges());
       // nocommit don't allow RAMDir
       // nocommit remove NRTCachingDir too?
       if (!(origIndexDir instanceof MMapDirectory)) {
@@ -952,6 +982,25 @@ public class ShardState implements Closeable {
         }
       } else {
         indexDir = origIndexDir;
+      }
+
+      PageCachePolicyApplier pageCachePolicyApplier =
+          PageCachePolicyApplier.create(
+              indexState.getName(),
+              indexDirFile,
+              indexDir,
+              configuration.getPageCachePolicyConfig().forIndex(indexState.getName()),
+              configuration.getMMapReadAdvice());
+      CompoundFilePreloader compoundFilePreloader =
+          createCompoundFilePreloader(
+              indexState, indexDirFile, configuration.getPreloadConfig(indexState.getName()));
+      // Apply the page cache policy to existing or restored files before they are opened by a
+      // reader. Evict first, so preloading does not compete with cold data in the page cache,
+      // which may have pushed out hot data during a restore.
+      if (pageCachePolicyApplier != PageCachePolicyApplier.NOOP
+          || compoundFilePreloader != CompoundFilePreloader.NOOP) {
+        pageCachePolicyApplier.applyWithPreload(
+            compoundFilePreloader, List.of(indexDir.listAll()), PageCacheTrigger.STARTUP);
       }
 
       manager = null;
@@ -979,7 +1028,9 @@ public class ShardState implements Closeable {
               configuration.getDecInitialCommit(),
               configuration.getFilterIncompatibleSegmentReaders(),
               configuration.getLowPriorityCopyPercentage(),
-              configuration.getS3ReplicaRefreshDownload());
+              configuration.getS3ReplicaRefreshDownload(),
+              pageCachePolicyApplier,
+              compoundFilePreloader);
       if (primaryGen != -1) {
         nrtReplicaNode.start(primaryGen);
       } else {

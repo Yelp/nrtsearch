@@ -27,6 +27,7 @@ import com.yelp.nrtsearch.server.grpc.FieldDefRequest;
 import com.yelp.nrtsearch.server.grpc.RefreshRequest;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.index.ShardState;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,6 +41,7 @@ import org.apache.lucene.index.IndexReader;
 import org.junit.Test;
 
 public class EagerGlobalOrdinalsTest extends ServerTestCase {
+
   private static final String NOT_EAGER_FIELD = "sorted_doc_values_facet_field";
   private static final String EAGER_FIELD = "eager_sorted_doc_values_facet_field";
 
@@ -56,6 +58,7 @@ public class EagerGlobalOrdinalsTest extends ServerTestCase {
     AddDocumentRequest request =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 NOT_EAGER_FIELD,
                 MultiValuedField.newBuilder().addValue("v1").addValue("v2").build())
@@ -65,6 +68,7 @@ public class EagerGlobalOrdinalsTest extends ServerTestCase {
     request =
         AddDocumentRequest.newBuilder()
             .setIndexName(name)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(NOT_EAGER_FIELD, MultiValuedField.newBuilder().addValue("v1").build())
             .putFields(
                 EAGER_FIELD, MultiValuedField.newBuilder().addValue("v3").addValue("v4").build())
@@ -182,6 +186,7 @@ public class EagerGlobalOrdinalsTest extends ServerTestCase {
     AddDocumentRequest request =
         AddDocumentRequest.newBuilder()
             .setIndexName(DEFAULT_TEST_INDEX)
+            .putFields("id", TestDocumentHelper.nextId())
             .putFields(
                 NOT_EAGER_FIELD,
                 MultiValuedField.newBuilder().addValue("v1").addValue("v2").build())

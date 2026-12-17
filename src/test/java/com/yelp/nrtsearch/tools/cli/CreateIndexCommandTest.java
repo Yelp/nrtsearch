@@ -23,6 +23,7 @@ import static org.junit.Assert.assertTrue;
 import com.yelp.nrtsearch.server.config.IndexStartConfig.IndexDataLocationType;
 import com.yelp.nrtsearch.server.field.FieldDef;
 import com.yelp.nrtsearch.server.field.FloatFieldDef;
+import com.yelp.nrtsearch.server.field.IdFieldDef;
 import com.yelp.nrtsearch.server.field.LongFieldDef;
 import com.yelp.nrtsearch.server.grpc.IndexLiveSettings;
 import com.yelp.nrtsearch.server.grpc.IndexSettings;
@@ -205,6 +206,7 @@ public class CreateIndexCommandTest {
             "createIndex",
             "--indexName=test_index",
             "--settings={\"directory\": \"NIOFSDirectory\"}",
+            "--fields={\"field\": [{\"name\": \"id\", \"type\": \"_ID\", \"storeDocValues\": true}]}",
             "--start");
     assertEquals(0, exitCode);
     assertTrue(server.indices().contains("test_index"));
@@ -214,7 +216,9 @@ public class CreateIndexCommandTest {
     assertEquals("NIOFSDirectory", settings.getDirectory().getValue());
 
     assertEquals(ImmutableIndexState.DEFAULT_INDEX_LIVE_SETTINGS, getIndexLiveSettings(server));
-    assertTrue(getIndexFields(server).isEmpty());
+    Map<String, FieldDef> fields = getIndexFields(server);
+    assertEquals(1, fields.size());
+    assertTrue(fields.get("id") instanceof IdFieldDef);
   }
 
   private IndexSettings getIndexSettings(TestServer server) throws IOException {

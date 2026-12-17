@@ -457,7 +457,8 @@ public class BackendGlobalState extends GlobalState {
             getConfiguration().getS3RefreshNotifyAfterUpload(),
             getConfiguration().getDiscoveryFileUpdateIntervalMs(),
             getConfiguration().getRequireIdField(),
-            getConfiguration().getReplicationRpcDeadlineMs());
+            getConfiguration().getReplicationRpcDeadlineMs(),
+            getReplicationChannelCredentials());
     try {
       return startIndexHandler.process(indexStateManager.getCurrent(), startIndexRequest);
     } catch (StartIndexProcessorException e) {

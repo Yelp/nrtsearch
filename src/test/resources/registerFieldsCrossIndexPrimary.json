@@ -2,6 +2,11 @@
   "indexName": "primary_index",
   "field": [
     {
+      "name": "id",
+      "type": "_ID",
+      "storeDocValues": true
+    },
+    {
       "name": "biz_id_primary",
       "type": "ATOM",
       "search": true,

@@ -26,10 +26,13 @@ import com.google.protobuf.Any;
 import com.google.protobuf.Empty;
 import com.google.protobuf.util.JsonFormat;
 import com.yelp.nrtsearch.server.analysis.AnalyzerCreator;
+import com.yelp.nrtsearch.server.auth.AuthInterceptor;
 import com.yelp.nrtsearch.server.concurrent.ExecutorFactory;
 import com.yelp.nrtsearch.server.concurrent.LoggingUncaughtExceptionHandler;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.config.QueryCacheConfig;
+import com.yelp.nrtsearch.server.config.SecurityConfig;
+import com.yelp.nrtsearch.server.config.SecurityConfig.TlsConfig;
 import com.yelp.nrtsearch.server.custom.request.CustomRequestProcessor;
 import com.yelp.nrtsearch.server.field.FieldDefCreator;
 import com.yelp.nrtsearch.server.handler.AddDocumentHandler;
@@ -82,8 +85,11 @@ import com.yelp.nrtsearch.server.handler.WriteNRTPointHandler;
 import com.yelp.nrtsearch.server.handler.stream.SearchStreamHandler;
 import com.yelp.nrtsearch.server.highlights.HighlighterService;
 import com.yelp.nrtsearch.server.ingestion.IngestionPluginUtils;
+import com.yelp.nrtsearch.server.ingestion.Ingestor;
+import com.yelp.nrtsearch.server.lease.PrimaryLeaseCreator;
 import com.yelp.nrtsearch.server.logging.HitsLoggerCreator;
 import com.yelp.nrtsearch.server.modules.NrtsearchModule;
+import com.yelp.nrtsearch.server.monitoring.AuthMetrics;
 import com.yelp.nrtsearch.server.monitoring.BootstrapMetrics;
 import com.yelp.nrtsearch.server.monitoring.Configuration;
 import com.yelp.nrtsearch.server.monitoring.DeadlineMetrics;
@@ -100,6 +106,7 @@ import com.yelp.nrtsearch.server.monitoring.S3DownloadStreamWrapper;
 import com.yelp.nrtsearch.server.monitoring.SearchResponseCollector;
 import com.yelp.nrtsearch.server.monitoring.ThreadPoolCollector;
 import com.yelp.nrtsearch.server.monitoring.ThreadPoolCollector.RejectionCounterWrapper;
+import com.yelp.nrtsearch.server.monitoring.TlsMetrics;
 import com.yelp.nrtsearch.server.monitoring.WarmingMetrics;
 import com.yelp.nrtsearch.server.plugins.IngestionPlugin;
 import com.yelp.nrtsearch.server.plugins.Plugin;
@@ -112,12 +119,20 @@ import com.yelp.nrtsearch.server.search.FetchTaskCreator;
 import com.yelp.nrtsearch.server.search.cache.NrtQueryCache;
 import com.yelp.nrtsearch.server.search.collectors.CollectorCreator;
 import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderCreator;
+import com.yelp.nrtsearch.server.security.CredentialSource;
+import com.yelp.nrtsearch.server.security.CredentialSource.Port;
+import com.yelp.nrtsearch.server.security.FileCredentialSource;
 import com.yelp.nrtsearch.server.similarity.SimilarityCreator;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.tools.cli.VersionProvider;
+import io.grpc.BindableService;
+import io.grpc.Grpc;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
+import io.grpc.ServerCredentials;
 import io.grpc.ServerInterceptors;
+import io.grpc.ServerServiceDefinition;
+import io.grpc.TlsServerCredentials;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.ProtoReflectionService;
 import io.grpc.protobuf.services.ProtoReflectionServiceV1;
@@ -126,10 +141,18 @@ import io.prometheus.metrics.instrumentation.jvm.JvmMetrics;
 import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.io.File;
 import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.QueryCache;
 import org.slf4j.Logger;
@@ -147,6 +170,8 @@ public class NrtsearchServer {
   private Server server;
   private Server replicationServer;
   private LuceneServerImpl serverImpl;
+  private CredentialSource credentialSource;
+  private AuthInterceptor authInterceptor;
   private final NrtsearchConfig configuration;
 
   @Inject
@@ -167,6 +192,8 @@ public class NrtsearchServer {
   public void start() throws IOException {
     long startNs = System.nanoTime();
     List<Plugin> plugins = pluginsService.loadPlugins();
+    credentialSource = createCredentialSource(configuration.getSecurityConfig());
+    authInterceptor = createAuthInterceptor();
 
     serverImpl =
         new LuceneServerImpl(
@@ -175,7 +202,12 @@ public class NrtsearchServer {
 
     registerMetrics(globalState);
 
-    if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
+    if (configuration.getSecurityConfig().replicationTls().isPresent()) {
+      // Set before the replication server starts, since that lets indices start.
+      globalState.setReplicationChannelCredentials(
+          credentialSource.channelCredentials(Port.REPLICATION));
+      replicationServer = buildTlsReplicationServer(globalState).start();
+    } else if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
       replicationServer =
           NettyServerBuilder.forPort(configuration.getReplicationPort())
               .addService(
@@ -217,13 +249,11 @@ public class NrtsearchServer {
     /* The port on which the server should run */
     GrpcServerExecutorSupplier executorSupplier = new GrpcServerExecutorSupplier(executorFactory);
     server =
-        ServerBuilder.forPort(configuration.getPort())
+        clientServerBuilder()
             // The last interceptor is invoked first
-            .addService(
-                ServerInterceptors.intercept(
-                    serverImpl, new NrtsearchHeaderInterceptor(), monitoringInterceptor))
-            .addService(ProtoReflectionServiceV1.newInstance())
-            .addService(ProtoReflectionService.newInstance())
+            .addService(luceneService(monitoringInterceptor))
+            .addService(withAuth(ProtoReflectionServiceV1.newInstance()))
+            .addService(withAuth(ProtoReflectionService.newInstance()))
             // Set executor supplier to use different thread pool for metrics method
             .callExecutor(executorSupplier)
             // We still need this executor to run tasks before the point when executorSupplier can
@@ -240,13 +270,113 @@ public class NrtsearchServer {
 
   @VisibleForTesting
   public void stop() {
+    // Stop ingestion first, so ingestor threads don't outlive the server or write during shutdown.
+    if (serverImpl != null) {
+      serverImpl.stopIngestors();
+    }
     if (server != null) {
       server.shutdown();
     }
     if (replicationServer != null) {
       replicationServer.shutdown();
     }
+    if (credentialSource != null) {
+      credentialSource.close();
+    }
     pluginsService.shutdown();
+  }
+
+  /**
+   * @return source for the ports with TLS, or null if every port is plaintext, so plaintext servers
+   *     run none of this code
+   */
+  static CredentialSource createCredentialSource(SecurityConfig config) throws IOException {
+    if (config.tls().isEmpty() && config.replicationTls().isEmpty() && config.auth().isEmpty()) {
+      return null;
+    }
+    if (!"file".equals(config.credentialSource())) {
+      throw new IllegalArgumentException("Unknown credentialSource: " + config.credentialSource());
+    }
+    try {
+      return new FileCredentialSource(config);
+    } catch (GeneralSecurityException e) {
+      throw new IOException("Invalid TLS certificate or key", e);
+    }
+  }
+
+  /** Without security.auth this returns null, and the client port is built as before. */
+  private AuthInterceptor createAuthInterceptor() {
+    SecurityConfig security = configuration.getSecurityConfig();
+    if (security.auth().isEmpty()) {
+      return null;
+    }
+    if (security.tls().isEmpty()) {
+      logger.warn(
+          "security.auth is enabled without security.tls, so API keys are sent in plaintext");
+    }
+    return new AuthInterceptor(credentialSource, security.auth().get().unauthenticatedMethods());
+  }
+
+  /** The LuceneServer service, with the auth interceptor when security.auth is set. */
+  private ServerServiceDefinition luceneService(
+      NrtsearchMonitoringServerInterceptor monitoringInterceptor) {
+    // The last interceptor is invoked first: monitoring sees every call, including rejected ones.
+    if (authInterceptor == null) {
+      return ServerInterceptors.intercept(
+          serverImpl, new NrtsearchHeaderInterceptor(), monitoringInterceptor);
+    }
+    return ServerInterceptors.intercept(
+        serverImpl, authInterceptor, new NrtsearchHeaderInterceptor(), monitoringInterceptor);
+  }
+
+  /** Requires a known caller for the service when security.auth is set. */
+  private ServerServiceDefinition withAuth(BindableService service) {
+    return authInterceptor == null
+        ? service.bindService()
+        : ServerInterceptors.intercept(service, authInterceptor);
+  }
+
+  /** Same settings as the plaintext replication server in start(), with mTLS. */
+  private Server buildTlsReplicationServer(GlobalState globalState) {
+    ServerCredentials credentials =
+        TlsServerCredentials.newBuilder()
+            .keyManager(credentialSource.keyManager(Port.REPLICATION))
+            .trustManager(credentialSource.trustManager(Port.REPLICATION).orElseThrow())
+            .clientAuth(TlsServerCredentials.ClientAuth.REQUIRE)
+            .build();
+    if (configuration.getMaxConcurrentCallsPerConnectionForReplication() != -1) {
+      return NettyServerBuilder.forPort(configuration.getReplicationPort(), credentials)
+          .addService(
+              new ReplicationServerImpl(globalState, configuration.getVerifyReplicationIndexId()))
+          .executor(executorFactory.getExecutor(ExecutorFactory.ExecutorType.REPLICATIONSERVER))
+          .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
+          .maxConcurrentCallsPerConnection(
+              configuration.getMaxConcurrentCallsPerConnectionForReplication())
+          .maxConnectionAge(configuration.getMaxConnectionAgeForReplication(), TimeUnit.SECONDS)
+          .maxConnectionAgeGrace(
+              configuration.getMaxConnectionAgeGraceForReplication(), TimeUnit.SECONDS)
+          .build();
+    }
+    return Grpc.newServerBuilderForPort(configuration.getReplicationPort(), credentials)
+        .addService(
+            new ReplicationServerImpl(globalState, configuration.getVerifyReplicationIndexId()))
+        .executor(executorFactory.getExecutor(ExecutorFactory.ExecutorType.REPLICATIONSERVER))
+        .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
+        .build();
+  }
+
+  /** Plaintext keeps the original builder; TLS only changes how the builder is created. */
+  private ServerBuilder<?> clientServerBuilder() {
+    Optional<TlsConfig> tls = configuration.getSecurityConfig().tls();
+    if (tls.isEmpty()) {
+      return ServerBuilder.forPort(configuration.getPort());
+    }
+    TlsServerCredentials.Builder credentials =
+        TlsServerCredentials.newBuilder()
+            .keyManager(credentialSource.keyManager(Port.CLIENT))
+            .clientAuth(tls.get().clientAuth());
+    credentialSource.trustManager(Port.CLIENT).ifPresent(credentials::trustManager);
+    return Grpc.newServerBuilderForPort(configuration.getPort(), credentials.build());
   }
 
   /** Await termination on the main thread since the grpc library uses daemon threads. */
@@ -273,6 +403,19 @@ public class NrtsearchServer {
     prometheusRegistry.register(RejectionCounterWrapper.rejectionCounter);
     // register bootstrap metrics
     BootstrapMetrics.register(prometheusRegistry);
+    List<Port> tlsPorts = new ArrayList<>();
+    if (configuration.getSecurityConfig().tls().isPresent()) {
+      tlsPorts.add(Port.CLIENT);
+    }
+    if (configuration.getSecurityConfig().replicationTls().isPresent()) {
+      tlsPorts.add(Port.REPLICATION);
+    }
+    if (!tlsPorts.isEmpty()) {
+      TlsMetrics.register(prometheusRegistry, credentialSource, tlsPorts);
+    }
+    if (configuration.getSecurityConfig().auth().isPresent()) {
+      AuthMetrics.register(prometheusRegistry);
+    }
     // register nrt metrics
     NrtMetrics.register(prometheusRegistry);
     // register index metrics
@@ -348,6 +491,8 @@ public class NrtsearchServer {
     private final JsonFormat.Printer protoMessagePrinter =
         JsonFormat.printer().omittingInsignificantWhitespace();
     private final GlobalState globalState;
+    private static final Duration INGESTOR_STOP_TIMEOUT = Duration.ofSeconds(10);
+    private final List<Ingestor> ingestors = new ArrayList<>();
 
     private final AddDocumentHandler addDocumentHandler;
     private final BackupWarmingQueriesHandler backupWarmingQueriesHandler;
@@ -406,6 +551,7 @@ public class NrtsearchServer {
         List<Plugin> plugins)
         throws IOException {
 
+      checkHighAvailabilityAvailable(configuration);
       DeadlineUtils.setCancellationEnabled(configuration.getDeadlineCancellation());
 
       initQueryCache(configuration);
@@ -455,6 +601,52 @@ public class NrtsearchServer {
       updateFieldsHandler = new UpdateFieldsHandler(globalState);
     }
 
+    /**
+     * Stop the ingestors started by ingestion plugins, in parallel. Waits at most {@link
+     * #INGESTOR_STOP_TIMEOUT} in total, so a slow or hung ingestor can't block shutdown, and a
+     * failure doesn't stop the others. A stop() still running at the deadline isn't interrupted.
+     */
+    void stopIngestors() {
+      if (ingestors.isEmpty()) {
+        return;
+      }
+      ExecutorService stopper =
+          Executors.newCachedThreadPool(
+              r -> {
+                Thread t = new Thread(r, "ingestor-stop");
+                t.setDaemon(true);
+                return t;
+              });
+      List<Future<?>> stops = new ArrayList<>();
+      for (Ingestor ingestor : ingestors) {
+        stops.add(
+            stopper.submit(
+                () -> {
+                  ingestor.stop();
+                  return null;
+                }));
+      }
+      long deadline = System.nanoTime() + INGESTOR_STOP_TIMEOUT.toNanos();
+      try {
+        for (Future<?> stop : stops) {
+          try {
+            stop.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+          } catch (TimeoutException e) {
+            logger.warn(
+                "Ingestor didn't stop within {}; continuing shutdown", INGESTOR_STOP_TIMEOUT);
+          } catch (ExecutionException e) {
+            logger.warn("Failed to stop ingestor", e.getCause());
+          }
+        }
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      } finally {
+        // Don't interrupt a slow stop(): that could interrupt index writes. Its daemon thread ends
+        // with the JVM, as ingestion threads always have.
+        stopper.shutdown();
+      }
+    }
+
     /** Release resources held by handlers that own background threads. */
     void shutdown() {
       searchStreamHandler.shutdown();
@@ -464,7 +656,7 @@ public class NrtsearchServer {
         throws IOException {
       for (Plugin plugin : plugins) {
         if (plugin instanceof IngestionPlugin ingestionPlugin) {
-          IngestionPluginUtils.initializeAndStart(ingestionPlugin, globalState);
+          ingestors.add(IngestionPluginUtils.initializeAndStart(ingestionPlugin, globalState));
         }
       }
     }
@@ -484,6 +676,20 @@ public class NrtsearchServer {
       IndexSearcher.setDefaultQueryCache(queryCache);
     }
 
+    /**
+     * High availability indexing is still being built, so refuse to start with it enabled rather
+     * than run part of it.
+     *
+     * @param configuration server configuration
+     * @throws IllegalStateException if {@code highAvailability.enabled} is true
+     */
+    private static void checkHighAvailabilityAvailable(NrtsearchConfig configuration) {
+      // TODO(HA task 1.2): remove this gate when the built-in S3 lease and lease elector are added
+      if (configuration.getHighAvailabilityConfig().isEnabled()) {
+        throw new IllegalStateException("High availability is not available in this build yet");
+      }
+    }
+
     @VisibleForTesting
     static void initMaxClauseCount(NrtsearchConfig configuration) {
       IndexSearcher.setMaxClauseCount(configuration.getMaxClauseCount());
@@ -500,6 +706,7 @@ public class NrtsearchServer {
       FileCompressorCreator.initialize(configuration, plugins);
       HighlighterService.initialize(configuration, plugins);
       HitsLoggerCreator.initialize(configuration, plugins);
+      PrimaryLeaseCreator.initialize(configuration, plugins);
       RescorerCreator.initialize(configuration, plugins);
       ScriptService.initialize(configuration, plugins);
       SimilarityCreator.initialize(configuration, plugins);

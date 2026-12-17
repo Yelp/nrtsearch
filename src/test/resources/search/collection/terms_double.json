@@ -3,7 +3,7 @@
   "field": [
     {
       "name": "doc_id",
-      "type": "ATOM",
+      "type": "_ID",
       "search": true,
       "storeDocValues": true,
       "childFields": [

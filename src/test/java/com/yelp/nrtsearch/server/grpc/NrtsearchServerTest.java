@@ -157,11 +157,11 @@ public class NrtsearchServerTest {
   private void setupIndex(String registerFieldsFile, String addDocsFile) throws Exception {
     LuceneServerGrpc.LuceneServerBlockingStub stub = primaryServer.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     stub.registerFields(
         TestResourceHelper.getFieldsFromResourceFile("/" + registerFieldsFile).toBuilder()
             .setIndexName(TEST_INDEX)
             .build());
+    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     TestDocumentHelper.addDocuments(
         primaryServer.getClient().getAsyncStub(),
         TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/" + addDocsFile));
@@ -171,25 +171,27 @@ public class NrtsearchServerTest {
   private FieldDefResponse setupIndexNoDocuments(String registerFieldsFile) throws Exception {
     LuceneServerGrpc.LuceneServerBlockingStub stub = primaryServer.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
+    FieldDefResponse response =
+        stub.registerFields(
+            TestResourceHelper.getFieldsFromResourceFile("/" + registerFieldsFile).toBuilder()
+                .setIndexName(TEST_INDEX)
+                .build());
     stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    return stub.registerFields(
-        TestResourceHelper.getFieldsFromResourceFile("/" + registerFieldsFile).toBuilder()
-            .setIndexName(TEST_INDEX)
-            .build());
+    return response;
   }
 
   private void setupIndexPrimary() throws Exception {
     LuceneServerGrpc.LuceneServerBlockingStub stub = primaryServer.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
+    stub.registerFields(
+        TestResourceHelper.getFieldsFromResourceFile("/registerFieldsBasic.json").toBuilder()
+            .setIndexName(TEST_INDEX)
+            .build());
     stub.startIndex(
         StartIndexRequest.newBuilder()
             .setIndexName(TEST_INDEX)
             .setMode(Mode.PRIMARY)
             .setPrimaryGen(0)
-            .build());
-    stub.registerFields(
-        TestResourceHelper.getFieldsFromResourceFile("/registerFieldsBasic.json").toBuilder()
-            .setIndexName(TEST_INDEX)
             .build());
     // Add and commit an initial set of documents so the Lucene gen is at 1 before the
     // test's own commit calls; the test expects its first explicit commit to produce gen=2.
@@ -197,6 +199,19 @@ public class NrtsearchServerTest {
         primaryServer.getClient().getAsyncStub(),
         TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"));
     stub.commit(CommitRequest.newBuilder().setIndexName(TEST_INDEX).build());
+  }
+
+  private void registerIdField(LuceneServerGrpc.LuceneServerBlockingStub stub, String indexName) {
+    stub.registerFields(
+        FieldDefRequest.newBuilder()
+            .setIndexName(indexName)
+            .addField(
+                Field.newBuilder()
+                    .setName("doc_id")
+                    .setType(FieldType._ID)
+                    .setStoreDocValues(true)
+                    .build())
+            .build());
   }
 
   @Test
@@ -240,6 +255,7 @@ public class NrtsearchServerTest {
         primaryServer.getClient().getBlockingStub();
     // create the index
     blockingStub.createIndex(CreateIndexRequest.newBuilder().setIndexName(testIndex).build());
+    registerIdField(blockingStub, testIndex);
     // start the index
     StartIndexResponse reply =
         blockingStub.startIndex(StartIndexRequest.newBuilder().setIndexName(testIndex).build());
@@ -887,11 +903,11 @@ public class NrtsearchServerTest {
     LuceneServerGrpc.LuceneServerBlockingStub replicaStub =
         replicaServer.getClient().getBlockingStub();
     replicaStub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    replicaStub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     replicaStub.registerFields(
         TestResourceHelper.getFieldsFromResourceFile("/registerFieldsBasic.json").toBuilder()
             .setIndexName(TEST_INDEX)
             .build());
+    replicaStub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     replicaServer.getGlobalState().getIndexOrThrow(TEST_INDEX).initWarmer(remoteBackend);
     assertNotNull(replicaServer.getGlobalState().getIndexOrThrow(TEST_INDEX).getWarmer());
     // Average case should pass
@@ -979,10 +995,12 @@ public class NrtsearchServerTest {
   @Test
   public void testForceMerge() throws Exception {
     setupIndex("registerFieldsBasic.json", "addDocs.csv");
-    // add more documents to a different segment
+    // add more documents to a different segment, using new ids so they do not replace the
+    // existing documents
     TestDocumentHelper.addDocuments(
         primaryServer.getClient().getAsyncStub(),
-        TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"));
+        TestDocumentHelper.withIdOffset(
+            TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"), "doc_id", 2));
     primaryServer
         .getClient()
         .getBlockingStub()
@@ -1153,6 +1171,7 @@ public class NrtsearchServerTest {
               "Created Index name: %s",
               indexName, primaryServer.getGlobalState().getIndexDirBase().toString());
       assertEquals(expectedResponse, createIndexResponse.getResponse());
+      registerIdField(blockingStub, indexName);
     }
 
     // Start indices 2 and 3

@@ -51,11 +51,11 @@ public class QueryTest {
     server = TestServer.builder(folder).build();
     LuceneServerGrpc.LuceneServerBlockingStub stub = server.getClient().getBlockingStub();
     stub.createIndex(CreateIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
-    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     stub.registerFields(
         TestResourceHelper.getFieldsFromResourceFile("/registerFieldsBasic.json").toBuilder()
             .setIndexName(TEST_INDEX)
             .build());
+    stub.startIndex(StartIndexRequest.newBuilder().setIndexName(TEST_INDEX).build());
     TestDocumentHelper.addDocuments(
         server.getClient().getAsyncStub(),
         TestResourceHelper.getCsvDocumentStream(TEST_INDEX, "/addDocs.csv"));

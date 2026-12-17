@@ -77,6 +77,11 @@ public class SortFieldTest extends ServerTestCase {
           AddDocumentRequest.newBuilder()
               .setIndexName(name)
               .putFields(
+                  "id",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(i))
+                      .build())
+              .putFields(
                   "doc_id",
                   AddDocumentRequest.MultiValuedField.newBuilder()
                       .addValue(String.valueOf(i))

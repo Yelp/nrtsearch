@@ -2,6 +2,11 @@
   "indexName": "vector_search_index",
   "field": [
     {
+      "name": "id",
+      "type": "_ID",
+      "storeDocValues": true
+    },
+    {
       "name": "vector_l2_norm",
       "type": "VECTOR",
       "storeDocValues": true,

@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.monitoring;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -26,10 +27,12 @@ import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import io.prometheus.metrics.model.snapshots.MetricSnapshot;
 import io.prometheus.metrics.model.snapshots.MetricSnapshots;
+import io.prometheus.metrics.model.snapshots.SummarySnapshot;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -61,6 +64,28 @@ public class SearchResponseCollectorTest {
     SearchResponseCollector.searchStageLatencyMs.clear();
     SearchResponseCollector.searchTimeoutCount.clear();
     SearchResponseCollector.searchTerminatedEarlyCount.clear();
+  }
+
+  private static Optional<SummarySnapshot.SummaryDataPointSnapshot> stageDataPoint(
+      String index, String stage) {
+    return SearchResponseCollector.searchStageLatencyMs.collect().getDataPoints().stream()
+        .filter(
+            dp ->
+                index.equals(dp.getLabels().get("index"))
+                    && stage.equals(dp.getLabels().get("stage")))
+        .findFirst();
+  }
+
+  @Test
+  public void testRetrievalWallTime() {
+    SearchResponseCollector.updateRetrievalWallTime("wall_index", false, 5.0);
+    assertTrue(stageDataPoint("wall_index", "multi_retriever_recall_wall").isEmpty());
+
+    SearchResponseCollector.updateRetrievalWallTime("wall_index", true, 12.5);
+    SummarySnapshot.SummaryDataPointSnapshot dp =
+        stageDataPoint("wall_index", "multi_retriever_recall_wall").orElseThrow();
+    assertEquals(1, dp.getCount());
+    assertEquals(12.5, dp.getSum(), 0.0);
   }
 
   @Test

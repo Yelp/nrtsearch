@@ -22,6 +22,7 @@ import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.IndexStateManager;
 import com.yelp.nrtsearch.server.index.ShardState;
 import com.yelp.nrtsearch.server.state.GlobalState;
+import io.grpc.ChannelCredentials;
 import java.io.IOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +62,10 @@ public class AddReplicaHandler extends Handler<AddReplicaRequest, AddReplicaResp
     if (!isValidMagicHeader(addReplicaRequest.getMagicNumber())) {
       throw new RuntimeException("AddReplica invoked with Invalid Magic Number");
     }
+    ChannelCredentials credentials = getGlobalState().getReplicationChannelCredentials();
+    if (credentials != null) {
+      return addTlsReplica(shardState, addReplicaRequest, credentials);
+    }
     try {
       shardState.nrtPrimaryNode.addReplica(
           addReplicaRequest.getNodeName(),
@@ -70,6 +75,25 @@ public class AddReplicaHandler extends Handler<AddReplicaRequest, AddReplicaResp
               addReplicaRequest.getPort(),
               useKeepAlive,
               newNRTPointDeadlineMs));
+    } catch (IOException e) {
+      throw new RuntimeException(e);
+    }
+    return AddReplicaResponse.newBuilder().setOk("ok").build();
+  }
+
+  // Same as the plaintext path in handle, over TLS.
+  private AddReplicaResponse addTlsReplica(
+      ShardState shardState, AddReplicaRequest addReplicaRequest, ChannelCredentials credentials) {
+    try {
+      shardState.nrtPrimaryNode.addReplica(
+          addReplicaRequest.getNodeName(),
+          // channel for primary to talk to replica
+          new ReplicationServerClient(
+              addReplicaRequest.getHostName(),
+              addReplicaRequest.getPort(),
+              useKeepAlive,
+              newNRTPointDeadlineMs,
+              credentials));
     } catch (IOException e) {
       throw new RuntimeException(e);
     }

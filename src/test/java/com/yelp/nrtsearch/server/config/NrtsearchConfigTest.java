@@ -24,6 +24,7 @@ import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
 import com.yelp.nrtsearch.server.index.DirectoryFactory;
 import java.io.ByteArrayInputStream;
 import java.util.Map;
+import org.apache.lucene.store.IOContext;
 import org.junit.Test;
 
 public class NrtsearchConfigTest {
@@ -225,6 +226,65 @@ public class NrtsearchConfigTest {
   }
 
   @Test
+  @SuppressWarnings("deprecation")
+  public void testGetPreloadConfig_deprecated() {
+    String config =
+        String.join(
+            "\n",
+            "pageCache:",
+            "  rules:",
+            "    - files: [\"*.tip\"]",
+            "      action: PRELOAD",
+            "  indices:",
+            "    hot_index:",
+            "      rules:",
+            "        - files: [\"*\"]",
+            "          action: PRELOAD");
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    // global rules only
+    IndexPreloadConfig preloadConfig = luceneConfig.getPreloadConfig();
+    assertTrue(preloadConfig.preloadPredicate().test("_0_Lucene104_0.tip", IOContext.DEFAULT));
+    assertFalse(preloadConfig.preloadPredicate().test("_0.fdt", IOContext.DEFAULT));
+    // index rules are included by the index specific getter
+    assertTrue(
+        luceneConfig
+            .getPreloadConfig("hot_index")
+            .preloadPredicate()
+            .test("_0.fdt", IOContext.DEFAULT));
+  }
+
+  @Test
+  public void testGetPreloadConfig_legacy() {
+    @SuppressWarnings("deprecation")
+    IndexPreloadConfig preloadConfig =
+        getForConfig("preload:\n  enabled: true\n  extensions: [dvd]").getPreloadConfig();
+    assertTrue(preloadConfig.preloadPredicate().test("_0_Lucene90_0.dvd", IOContext.DEFAULT));
+    assertFalse(preloadConfig.preloadPredicate().test("_0.fdt", IOContext.DEFAULT));
+  }
+
+  @Test
+  public void testMMapReadAdvice_default() {
+    String config = "nodeName: \"server_foo\"";
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    assertEquals(DirectoryFactory.MMapReadAdvice.NONE, luceneConfig.getMMapReadAdvice());
+  }
+
+  @Test
+  public void testMMapReadAdvice_set() {
+    String config = "mmapReadAdvice: BY_CONTEXT";
+    NrtsearchConfig luceneConfig = getForConfig(config);
+    assertEquals(DirectoryFactory.MMapReadAdvice.BY_CONTEXT, luceneConfig.getMMapReadAdvice());
+  }
+
+  @Test
+  public void testMMapReadAdvice_invalid() {
+    String config = "mmapReadAdvice: RANDOM";
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> getForConfig(config));
+    assertEquals("Invalid MMapReadAdvice: RANDOM", e.getMessage());
+  }
+
+  @Test
   public void testDefaultMaxClauseCount() {
     String config = "nodeName: \"server_foo\"";
     NrtsearchConfig luceneConfig = getForConfig(config);
@@ -242,14 +302,14 @@ public class NrtsearchConfigTest {
   public void testRequireIdField_default() {
     String config = "nodeName: \"server_foo\"";
     NrtsearchConfig luceneConfig = getForConfig(config);
-    assertFalse(luceneConfig.getRequireIdField());
+    assertTrue(luceneConfig.getRequireIdField());
   }
 
   @Test
   public void testRequireIdField_set() {
-    String config = "requireIdField: true";
+    String config = "requireIdField: false";
     NrtsearchConfig luceneConfig = getForConfig(config);
-    assertTrue(luceneConfig.getRequireIdField());
+    assertFalse(luceneConfig.getRequireIdField());
   }
 
   @Test
@@ -336,5 +396,28 @@ public class NrtsearchConfigTest {
 
     NrtsearchConfig luceneConfig = getForConfig(config);
     luceneConfig.getIngestionPluginConfigs(); // should throw
+  }
+
+  private void assertHighAvailabilityInvalid(String message, String... lines) {
+    String config =
+        String.join("\n", String.join("\n", lines), "highAvailability:", "  enabled: true");
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> getForConfig(config));
+    assertTrue(e.getMessage(), e.getMessage().contains(message));
+  }
+
+  @Test
+  public void testHighAvailabilityNeedsNodeName() {
+    assertHighAvailabilityInvalid("nodeName", "nodeName: main", "hostName: host-a");
+    assertHighAvailabilityInvalid("nodeName", "nodeName: \"  \"", "hostName: host-a");
+    // An unset ${VAR} is substituted with an empty string
+    assertHighAvailabilityInvalid("nodeName", "nodeName: ${VAR4}", "hostName: host-a");
+  }
+
+  @Test
+  public void testHighAvailabilityNeedsHostName() {
+    // hostName left unset falls back to the default localhost
+    assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"");
+    assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"", "hostName: \"\"");
   }
 }

@@ -3,7 +3,7 @@
   "field": [
     {
       "name": "doc_id",
-      "type": "TEXT",
+      "type": "_ID",
       "store": true
     },
     {

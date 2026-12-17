@@ -112,6 +112,8 @@ public class NodeNameResolverAndLoadBalancingTests {
         FieldDefRequest.newBuilder()
             .setIndexName(TEST_INDEX)
             .addField(
+                Field.newBuilder().setName("id").setType(FieldType._ID).setStoreDocValues(true))
+            .addField(
                 Field.newBuilder()
                     .setName(FIELD_NAME)
                     .setType(FieldType.INT)
@@ -125,6 +127,11 @@ public class NodeNameResolverAndLoadBalancingTests {
     AddDocumentRequest addDocumentRequest =
         AddDocumentRequest.newBuilder()
             .setIndexName(TEST_INDEX)
+            .putFields(
+                "id",
+                AddDocumentRequest.MultiValuedField.newBuilder()
+                    .addValue(String.valueOf(id))
+                    .build())
             .putFields(
                 FIELD_NAME,
                 AddDocumentRequest.MultiValuedField.newBuilder()

@@ -1723,7 +1723,7 @@
         "searchTimeMs": {
           "type": "number",
           "format": "double",
-          "title": "Search time for this retriever"
+          "description": "Time to collect the hits of this retriever, after its query is rewritten. Same\nmeaning for text and KNN retrievers. The rewrite time is in rewriteTimeMs."
         },
         "rescoreTimeMs": {
           "type": "number",
@@ -1736,7 +1736,7 @@
         },
         "vectorDiagnostics": {
           "$ref": "#/definitions/DiagnosticsVectorDiagnostics",
-          "title": "Vector diagnostics, only populated for KNN retrievers"
+          "description": "Deprecated, no longer populated. Use rewriteTimeMs for the vector search time and\nvectorTotalVisited for the vector search visit count."
         },
         "hitTimeout": {
           "type": "boolean",
@@ -1745,6 +1745,15 @@
         "terminatedEarly": {
           "type": "boolean",
           "title": "Whether collection for this retriever terminated early (terminateAfter reached)"
+        },
+        "rewriteTimeMs": {
+          "type": "number",
+          "format": "double",
+          "description": "Time to rewrite the query of this retriever, with the same meaning for text and KNN\nretrievers. Rewriting a KNN query runs its vector search."
+        },
+        "vectorTotalVisited": {
+          "$ref": "#/definitions/luceneserverTotalHits",
+          "description": "Vectors visited by the vector search of a KNN retriever, summed over segments. A graph\nwalk scores the vectors it visits, including ones a filter rejects, so this can exceed\ntopHits. Not set for text retrievers."
         }
       },
       "title": "Diagnostics for a single retriever in a multi-retriever request"

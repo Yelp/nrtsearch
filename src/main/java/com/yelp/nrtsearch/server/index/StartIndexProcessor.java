@@ -25,6 +25,7 @@ import com.yelp.nrtsearch.server.handler.Handler.HandlerException;
 import com.yelp.nrtsearch.server.nrt.NrtDataManager;
 import com.yelp.nrtsearch.server.remote.RemoteBackend;
 import com.yelp.nrtsearch.server.state.BackendGlobalState;
+import io.grpc.ChannelCredentials;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.Set;
@@ -46,6 +47,7 @@ public class StartIndexProcessor {
   private final int discoveryFileUpdateIntervalMs;
   private final boolean requireIdField;
   private final long replicationRpcDeadlineMs;
+  private ChannelCredentials replicationCredentials;
   private static final Logger logger = LoggerFactory.getLogger(StartIndexProcessor.class);
 
   /**
@@ -87,6 +89,37 @@ public class StartIndexProcessor {
     this.replicationRpcDeadlineMs = replicationRpcDeadlineMs;
   }
 
+  /**
+   * Like the constructor above, but replication connections to the primary use TLS.
+   *
+   * @param replicationCredentials TLS credentials, or null for plaintext
+   */
+  public StartIndexProcessor(
+      String serviceName,
+      String ephemeralId,
+      RemoteBackend remoteBackend,
+      IndexStateManager indexStateManager,
+      boolean remoteCommit,
+      boolean s3RefreshUpload,
+      boolean s3RefreshNotifyAfterUpload,
+      int discoveryFileUpdateIntervalMs,
+      boolean requireIdField,
+      long replicationRpcDeadlineMs,
+      ChannelCredentials replicationCredentials) {
+    this(
+        serviceName,
+        ephemeralId,
+        remoteBackend,
+        indexStateManager,
+        remoteCommit,
+        s3RefreshUpload,
+        s3RefreshNotifyAfterUpload,
+        discoveryFileUpdateIntervalMs,
+        requireIdField,
+        replicationRpcDeadlineMs);
+    this.replicationCredentials = replicationCredentials;
+  }
+
   public StartIndexResponse process(IndexState indexState, StartIndexRequest startIndexRequest)
       throws StartIndexProcessorException {
     String indexName = indexState.getName();
@@ -118,7 +151,9 @@ public class StartIndexProcessor {
     if (requireIdField && indexState.getIdFieldDef().isEmpty()) {
       throw new IllegalArgumentException(
           String.format(
-              "Index %s must have an _ID field defined to be started", indexState.getName()));
+              "Index %s must have an _ID field defined to be started. To allow starting indices"
+                  + " without an _ID field, set requireIdField: false in the server configuration",
+              indexState.getName()));
     }
 
     final ShardState shardState = indexState.getShard(0);
@@ -189,6 +224,9 @@ public class StartIndexProcessor {
   }
 
   private ReplicationServerClient getPrimaryClientForRequest(StartIndexRequest request) {
+    if (replicationCredentials != null) {
+      return getTlsPrimaryClientForRequest(request);
+    }
     if (!request.getPrimaryAddress().isEmpty()) {
       return new ReplicationServerClient(
           request.getPrimaryAddress(), request.getPort(), false, replicationRpcDeadlineMs);
@@ -197,6 +235,28 @@ public class StartIndexProcessor {
           new DiscoveryFileAndPort(request.getPrimaryDiscoveryFile(), request.getPort()),
           discoveryFileUpdateIntervalMs,
           replicationRpcDeadlineMs);
+    } else {
+      logger.info(
+          "No primary address or discovery file provided for index {}", request.getIndexName());
+      return null;
+    }
+  }
+
+  // Same as getPrimaryClientForRequest, over TLS.
+  private ReplicationServerClient getTlsPrimaryClientForRequest(StartIndexRequest request) {
+    if (!request.getPrimaryAddress().isEmpty()) {
+      return new ReplicationServerClient(
+          request.getPrimaryAddress(),
+          request.getPort(),
+          false,
+          replicationRpcDeadlineMs,
+          replicationCredentials);
+    } else if (!request.getPrimaryDiscoveryFile().isEmpty()) {
+      return new ReplicationServerClient(
+          new DiscoveryFileAndPort(request.getPrimaryDiscoveryFile(), request.getPort()),
+          discoveryFileUpdateIntervalMs,
+          replicationRpcDeadlineMs,
+          replicationCredentials);
     } else {
       logger.info(
           "No primary address or discovery file provided for index {}", request.getIndexName());

@@ -238,6 +238,7 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     docs.add(docWithTimestamp);
     try {
       addDocuments(docs.stream());
+      fail();
     } catch (Exception e) {
       assertEquals(
           formatAddDocumentsExceptionMessage(dateTimeField, dateTimeValue, dateTimeFormat),
@@ -263,6 +264,7 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     docs.add(docWithTimestamp);
     try {
       addDocuments(docs.stream());
+      fail();
     } catch (Exception e) {
       assertEquals(
           formatAddDocumentsExceptionMessage(dateTimeField, dateTimeValue, dateTimeFormat),
@@ -281,6 +283,7 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     docs.add(docWithTimestamp);
     try {
       addDocuments(docs.stream());
+      fail();
     } catch (Exception e) {
       assertEquals(
           formatAddDocumentsExceptionMessage(dateTimeField, dateTimeValue, dateTimeFormat),
@@ -299,6 +302,7 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     docs.add(docWithTimestamp);
     try {
       addDocuments(docs.stream());
+      fail();
     } catch (Exception e) {
       assertEquals(
           formatAddDocumentsExceptionMessage(dateTimeField, dateTimeValue, dateTimeFormat),
@@ -317,6 +321,7 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     docs.add(docWithTimestamp);
     try {
       addDocuments(docs.stream());
+      fail();
     } catch (Exception e) {
       assertEquals(
           formatAddDocumentsExceptionMessage(dateTimeField, dateTimeValue, dateTimeFormat),
@@ -342,6 +347,7 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     docs.add(docWithTimestamp);
     try {
       addDocuments(docs.stream());
+      fail();
     } catch (RuntimeException e) {
       assertEquals(
           formatAddDocumentsExceptionMessage(dateTimeField, dateTimeValue, dateTimeFormat),

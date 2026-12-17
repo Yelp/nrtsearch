@@ -28,6 +28,7 @@ import com.yelp.nrtsearch.server.grpc.StopIndexRequest;
 import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.index.IndexStateManager;
 import com.yelp.nrtsearch.server.remote.RemoteBackend;
+import io.grpc.ChannelCredentials;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -105,6 +106,25 @@ public abstract class GlobalState implements Closeable {
 
   public NrtsearchConfig getConfiguration() {
     return configuration;
+  }
+
+  // In memory only, set at startup from security.replicationTls. Never persisted.
+  private volatile ChannelCredentials replicationChannelCredentials;
+
+  /**
+   * @return credentials for replication connections to other nodes, or null for plaintext
+   */
+  public ChannelCredentials getReplicationChannelCredentials() {
+    return replicationChannelCredentials;
+  }
+
+  /**
+   * Set before indices start, so every replication connection uses them.
+   *
+   * @param credentials TLS credentials for replication connections
+   */
+  public void setReplicationChannelCredentials(ChannelCredentials credentials) {
+    this.replicationChannelCredentials = credentials;
   }
 
   public String getNodeName() {

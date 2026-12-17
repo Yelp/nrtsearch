@@ -16,7 +16,13 @@
 package com.yelp.nrtsearch.tools.cli;
 
 import com.yelp.nrtsearch.server.Version;
+import com.yelp.nrtsearch.server.grpc.ApiKeyCredentials;
+import com.yelp.nrtsearch.server.grpc.ClientTlsCredentials;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
+import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
+import io.grpc.ChannelCredentials;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.Map;
 import org.slf4j.Logger;
@@ -89,8 +95,21 @@ public class NrtsearchClientCommand implements Runnable {
       description = "Metadata key-value pairs")
   Map<String, String> metadata = new HashMap<>();
 
+  @CommandLine.Option(
+      names = {"--apiKey"},
+      description =
+          "API key for servers with security.auth (default: $NRTSEARCH_API_KEY). Prefer the"
+              + " environment variable: arguments are visible to other users in ps",
+      defaultValue = "${env:NRTSEARCH_API_KEY:-}")
+  private String apiKey;
+
   public Map<String, String> getMetadata() {
-    return metadata;
+    if (apiKey == null || apiKey.isEmpty()) {
+      return metadata;
+    }
+    Map<String, String> withKey = new HashMap<>(metadata);
+    withKey.put(ApiKeyCredentials.AUTHORIZATION.name(), "Bearer " + apiKey);
+    return withKey;
   }
 
   @CommandLine.Option(
@@ -98,8 +117,70 @@ public class NrtsearchClientCommand implements Runnable {
       description = "Print version information and exit")
   private boolean printVersion;
 
+  @CommandLine.Option(
+      names = {"--tls"},
+      description = "Connect over TLS, trusting the JVM's CAs unless --tlsCaFile is set")
+  private boolean tls;
+
+  @CommandLine.Option(
+      names = {"--tlsCaFile"},
+      description = "PEM CA bundle that issued the server certificate; implies --tls")
+  private String tlsCaFile;
+
+  @CommandLine.Option(
+      names = {"--tlsCertFile"},
+      description = "PEM client certificate for mTLS; implies --tls")
+  private String tlsCertFile;
+
+  @CommandLine.Option(
+      names = {"--tlsKeyFile"},
+      description = "PEM client private key for mTLS; implies --tls")
+  private String tlsKeyFile;
+
+  @CommandLine.Option(
+      names = {"--tlsAuthority"},
+      description =
+          "Name to verify in the server certificate, if it differs from --host; implies --tls")
+  private String tlsAuthority;
+
   public NrtsearchClient getClient() {
-    return new NrtsearchClient(getHostname(), getPort(), getMetadata());
+    if (!tlsRequested()) {
+      return new NrtsearchClient(getHostname(), getPort(), getMetadata());
+    }
+    return new NrtsearchClient(
+        getHostname(), getPort(), getMetadata(), tlsCredentials(), tlsAuthority);
+  }
+
+  /**
+   * Client for a node's replication port. The replication port has its own TLS setting, so TLS is
+   * used only when the command asks for it, with the files from the {@code --tls*} flags.
+   *
+   * @param host node host
+   * @param port node replication port
+   * @param useTls whether the replication port uses TLS
+   */
+  public ReplicationServerClient getReplicationClient(String host, int port, boolean useTls) {
+    if (!useTls) {
+      return new ReplicationServerClient(host, port);
+    }
+    return new ReplicationServerClient(
+        host, port, false, ReplicationServerClient.NO_DEADLINE, tlsCredentials(), tlsAuthority);
+  }
+
+  private boolean tlsRequested() {
+    return tls
+        || tlsCaFile != null
+        || tlsCertFile != null
+        || tlsKeyFile != null
+        || tlsAuthority != null;
+  }
+
+  private ChannelCredentials tlsCredentials() {
+    try {
+      return ClientTlsCredentials.create(tlsCaFile, tlsCertFile, tlsKeyFile);
+    } catch (IOException e) {
+      throw new UncheckedIOException("Failed to read TLS files", e);
+    }
   }
 
   public static void main(String[] args) {

@@ -26,6 +26,7 @@ import com.yelp.nrtsearch.server.grpc.LabelAndValue;
 import com.yelp.nrtsearch.server.grpc.NumericRangeType;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.SearchResponse;
+import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -63,6 +64,7 @@ public class NumberFieldFacetsTest extends ServerTestCase {
       documentRequests.add(
           AddDocumentRequest.newBuilder()
               .setIndexName(indexName)
+              .putFields("id", TestDocumentHelper.nextId())
               .putAllFields(getFieldsMapForOneDocument(value))
               .build());
     }

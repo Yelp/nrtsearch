@@ -100,9 +100,12 @@ public class AddFieldsSimilarityTest {
 
   @Test
   public void testAddFieldsPostIndexStart() throws IOException {
+    // This test starts the index before any fields (including the _ID field) are registered,
+    // so the requireIdField check must be disabled.
     TestServer primaryServer =
         TestServer.builder(folder)
             .withAutoStartConfig(true, Mode.PRIMARY, 0, IndexDataLocationType.LOCAL)
+            .withAdditionalConfig("requireIdField: false")
             .build();
     primaryServer.createIndex("test_index");
     primaryServer.startPrimaryIndex("test_index", -1, null);

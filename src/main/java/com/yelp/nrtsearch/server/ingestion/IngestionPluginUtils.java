@@ -25,7 +25,12 @@ import org.slf4j.LoggerFactory;
 public class IngestionPluginUtils {
   private static final Logger logger = LoggerFactory.getLogger(IngestionPluginUtils.class);
 
-  public static void initializeAndStart(IngestionPlugin plugin, GlobalState globalState)
+  /**
+   * Initialize the plugin's ingestor and start it on the plugin's executor.
+   *
+   * @return the started ingestor, so the server can stop it on shutdown
+   */
+  public static Ingestor initializeAndStart(IngestionPlugin plugin, GlobalState globalState)
       throws IOException {
     Ingestor ingestor = plugin.getIngestor();
     if (ingestor instanceof AbstractIngestor abstractIngestor) {
@@ -41,5 +46,6 @@ public class IngestionPluginUtils {
             logger.error("Failed to start ingestor", e);
           }
         });
+    return ingestor;
   }
 }

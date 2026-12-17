@@ -40,7 +40,7 @@ public class MatchAndTermQueryBehaviorWithTokenizationTest extends ServerTestCas
     return FieldDefRequest.newBuilder()
         .setIndexName(TEST_INDEX)
         .addField(
-            Field.newBuilder().setName("doc_id").setType(FieldType.ATOM).setStoreDocValues(true))
+            Field.newBuilder().setName("doc_id").setType(FieldType._ID).setStoreDocValues(true))
         .addField(
             Field.newBuilder()
                 .setName("tag")

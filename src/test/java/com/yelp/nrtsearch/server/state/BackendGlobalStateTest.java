@@ -33,6 +33,7 @@ import com.google.protobuf.Int32Value;
 import com.yelp.nrtsearch.server.concurrent.ExecutorFactory;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.field.FieldDefCreator;
+import com.yelp.nrtsearch.server.field.IdFieldDef;
 import com.yelp.nrtsearch.server.grpc.GlobalStateInfo;
 import com.yelp.nrtsearch.server.grpc.IndexGlobalState;
 import com.yelp.nrtsearch.server.grpc.IndexLiveSettings;
@@ -60,6 +61,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager.SearcherAndTaxonomy;
 import org.apache.lucene.index.IndexReader;
@@ -1012,6 +1014,7 @@ public class BackendGlobalStateTest {
     when(mockManager.getIndexId()).thenReturn("test_id_1");
     when(mockState.isStarted()).thenReturn(false);
     when(mockState.getName()).thenReturn("test_index");
+    when(mockState.getIdFieldDef()).thenReturn(Optional.of(mock(IdFieldDef.class)));
     mockManagers.put(BackendGlobalState.getUniqueIndexName("test_index", "test_id_1"), mockManager);
 
     ShardState mockShardState = mock(ShardState.class);
@@ -1043,6 +1046,7 @@ public class BackendGlobalStateTest {
     verify(mockManager, times(1))
         .start(eq(Mode.STANDALONE), any(NrtDataManager.class), eq(-1L), eq(null));
     verify(mockState, times(1)).isStarted();
+    verify(mockState, times(1)).getIdFieldDef();
     verify(mockState, times(1)).getShard(0);
     verify(mockState, times(2)).getName();
     verify(mockShardState, times(1)).acquire();
@@ -1074,6 +1078,7 @@ public class BackendGlobalStateTest {
     when(mockManager.getIndexId()).thenReturn("test_id_1");
     when(mockState.isStarted()).thenReturn(false);
     when(mockState.getName()).thenReturn("test_index");
+    when(mockState.getIdFieldDef()).thenReturn(Optional.of(mock(IdFieldDef.class)));
     mockManagers.put(BackendGlobalState.getUniqueIndexName("test_index", "test_id_1"), mockManager);
 
     ShardState mockShardState = mock(ShardState.class);
@@ -1110,6 +1115,7 @@ public class BackendGlobalStateTest {
     verify(mockManager, times(1))
         .start(eq(Mode.PRIMARY), any(NrtDataManager.class), eq(1L), eq(null));
     verify(mockState, times(1)).isStarted();
+    verify(mockState, times(1)).getIdFieldDef();
     verify(mockState, times(1)).getShard(0);
     verify(mockState, times(2)).getName();
     verify(mockShardState, times(1)).acquire();
@@ -1141,6 +1147,7 @@ public class BackendGlobalStateTest {
     when(mockManager.getIndexId()).thenReturn("test_id_1");
     when(mockState.isStarted()).thenReturn(false);
     when(mockState.getName()).thenReturn("test_index");
+    when(mockState.getIdFieldDef()).thenReturn(Optional.of(mock(IdFieldDef.class)));
     mockManagers.put(BackendGlobalState.getUniqueIndexName("test_index", "test_id_1"), mockManager);
 
     ShardState mockShardState = mock(ShardState.class);
@@ -1173,6 +1180,7 @@ public class BackendGlobalStateTest {
             eq(1L),
             any(ReplicationServerClient.class));
     verify(mockState, times(1)).isStarted();
+    verify(mockState, times(1)).getIdFieldDef();
     verify(mockState, times(1)).getShard(0);
     verify(mockState, times(1)).initWarmer(any());
     verify(mockState, times(2)).getName();

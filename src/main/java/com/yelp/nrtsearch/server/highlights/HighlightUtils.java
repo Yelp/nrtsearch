@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.vectorhighlight.SimpleBoundaryScanner;
 
@@ -53,14 +54,15 @@ public class HighlightUtils {
    * Converts query-level and field-level settings into a single setting for every field.
    *
    * @param highlight Highlighting-related information in search request
-   * @param searchQuery Compiled Lucene-level query from the search request
+   * @param searchQuery Supplier of the compiled Lucene-level query from the search request, only
+   *     resolved when a highlighter needs it
    * @param indexState {@link IndexState} for the index
    * @param highlighterService service to provide highlighters for each field
    * @return {@link Map} of field name to its {@link HighlightSettings}
    */
   static Map<String, HighlightSettings> createPerFieldSettings(
       Highlight highlight,
-      Query searchQuery,
+      Supplier<Query> searchQuery,
       IndexState indexState,
       HighlighterService highlighterService) {
     HighlightSettings globalSettings =
@@ -91,10 +93,11 @@ public class HighlightUtils {
                     settings.hasFragmentSize()
                         ? settings.getFragmentSize().getValue()
                         : globalSettings.getFragmentSize())
-                .withHighlightQuery(
+                .withHighlightQuerySupplier(
                     settings.hasHighlightQuery()
-                        ? QUERY_NODE_MAPPER.getQuery(settings.getHighlightQuery(), indexState)
-                        : globalSettings.getHighlightQuery())
+                        ? fixed(
+                            QUERY_NODE_MAPPER.getQuery(settings.getHighlightQuery(), indexState))
+                        : globalSettings.getHighlightQuerySupplier())
                 .withScoreOrdered(
                     settings.hasScoreOrdered()
                         ? settings.getScoreOrdered().getValue()
@@ -159,7 +162,7 @@ public class HighlightUtils {
 
   private static HighlightSettings createGlobalFieldSettings(
       IndexState indexState,
-      Query searchQuery,
+      Supplier<Query> searchQuery,
       Highlight highlight,
       HighlighterService highlighterService) {
     Settings settings = highlight.getSettings();
@@ -223,13 +226,16 @@ public class HighlightUtils {
                 ? StructValueTransformer.transformStruct(settings.getCustomHighlighterParams())
                 : Map.of());
 
-    Query query =
+    builder.withHighlightQuerySupplier(
         settings.hasHighlightQuery()
-            ? QUERY_NODE_MAPPER.getQuery(settings.getHighlightQuery(), indexState)
-            : searchQuery;
-    builder.withHighlightQuery(query);
+            ? fixed(QUERY_NODE_MAPPER.getQuery(settings.getHighlightQuery(), indexState))
+            : searchQuery);
 
     return builder.build();
+  }
+
+  private static Supplier<Query> fixed(Query query) {
+    return () -> query;
   }
 
   private static String resolveHighlighterName(Settings settings) {

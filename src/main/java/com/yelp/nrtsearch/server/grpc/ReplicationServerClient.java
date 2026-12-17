@@ -21,7 +21,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerGrpc.ReplicationServerBlockingStub;
 import com.yelp.nrtsearch.server.grpc.discovery.PrimaryFileNameResolverProvider;
 import com.yelp.nrtsearch.server.nrt.jobs.SimpleCopyJob.FileChunkStreamingIterator;
+import com.yelp.nrtsearch.server.security.CredentialSource;
+import io.grpc.ChannelCredentials;
 import io.grpc.Deadline;
+import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.stub.StreamObserver;
@@ -158,6 +161,84 @@ public class ReplicationServerClient implements Closeable {
     this(
         ManagedChannelBuilder.forTarget(discoveryFileAndPort.discoveryFile)
             .usePlaintext()
+            .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
+            .nameResolverFactory(
+                new PrimaryFileNameResolverProvider(
+                    OBJECT_MAPPER, updateIntervalMs, discoveryFileAndPort.port))
+            .build(),
+        "",
+        discoveryFileAndPort.port,
+        discoveryFileAndPort.discoveryFile,
+        deadlineMs);
+    this.discoveryFileUpdateIntervalMs = updateIntervalMs;
+  }
+
+  /**
+   * Like {@link #ReplicationServerClient(String, int, boolean, long)}, but over TLS.
+   *
+   * @param credentials TLS credentials, see {@link CredentialSource#channelCredentials}
+   */
+  public ReplicationServerClient(
+      String host,
+      int port,
+      boolean useKeepAlive,
+      long deadlineMs,
+      ChannelCredentials credentials) {
+    this(host, port, useKeepAlive, deadlineMs, credentials, null);
+  }
+
+  /**
+   * Like the TLS constructor above, for clients that verify the server's hostname.
+   *
+   * @param authority name to verify in the server certificate, or null to use {@code host}
+   */
+  public ReplicationServerClient(
+      String host,
+      int port,
+      boolean useKeepAlive,
+      long deadlineMs,
+      ChannelCredentials credentials,
+      String authority) {
+    this(
+        createTlsChannel(host, port, useKeepAlive, credentials, authority),
+        host,
+        port,
+        "",
+        deadlineMs);
+  }
+
+  // Same settings as createManagedChannel, kept separate so the plaintext path stays unchanged.
+  private static ManagedChannel createTlsChannel(
+      String host,
+      int port,
+      boolean useKeepAlive,
+      ChannelCredentials credentials,
+      String authority) {
+    ManagedChannelBuilder<?> managedChannelBuilder =
+        Grpc.newChannelBuilderForAddress(host, port, credentials)
+            .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE);
+    if (authority != null) {
+      managedChannelBuilder.overrideAuthority(authority);
+    }
+    setKeepAlive(managedChannelBuilder, useKeepAlive);
+    return managedChannelBuilder.build();
+  }
+
+  /**
+   * Like {@link #ReplicationServerClient(DiscoveryFileAndPort, int, long)}, but over TLS.
+   *
+   * @param credentials TLS credentials, see {@link CredentialSource#channelCredentials}
+   */
+  public ReplicationServerClient(
+      DiscoveryFileAndPort discoveryFileAndPort,
+      int updateIntervalMs,
+      long deadlineMs,
+      ChannelCredentials credentials) {
+    this(
+        Grpc.newChannelBuilder(discoveryFileAndPort.discoveryFile, credentials)
+            // The discovery file resolver has no authority, which TLS requires. Replication peers
+            // are trusted by CA, not hostname, so a fixed name is enough.
+            .overrideAuthority("nrtsearch-primary")
             .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
             .nameResolverFactory(
                 new PrimaryFileNameResolverProvider(

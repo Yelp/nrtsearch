@@ -83,7 +83,7 @@ public class NrtsearchConfig {
   private final List<String> pluginSearchPath;
   private final String serviceName;
   private final ThreadPoolConfiguration threadPoolConfiguration;
-  private final IndexPreloadConfig preloadConfig;
+  private final PageCachePolicyConfig pageCachePolicyConfig;
   private final QueryCacheConfig queryCacheConfig;
   private final WarmerConfig warmerConfig;
   private final boolean virtualSharding;
@@ -115,11 +115,14 @@ public class NrtsearchConfig {
   private final long newNRTPointDeadlineMs;
   private final long replicationRpcDeadlineMs;
   private final DirectoryFactory.MMapGrouping mmapGrouping;
+  private final DirectoryFactory.MMapReadAdvice mmapReadAdvice;
   private final boolean requireIdField;
   private final boolean s3RefreshUpload;
   private final boolean s3ReplicaRefreshDownload;
   private final boolean s3RefreshNotifyAfterUpload;
   private final IsolatedReplicaConfig isolatedReplicaConfig;
+  private final SecurityConfig securityConfig;
+  private final HighAvailabilityConfig highAvailabilityConfig;
 
   @Inject
   public NrtsearchConfig(InputStream yamlStream) {
@@ -163,7 +166,7 @@ public class NrtsearchConfig {
             NrtsearchConfig::getPluginSearchPath,
             List.of(DEFAULT_PLUGIN_SEARCH_PATH.toString()));
     serviceName = configReader.getString("serviceName", DEFAULT_SERVICE_NAME);
-    preloadConfig = IndexPreloadConfig.fromConfig(configReader);
+    pageCachePolicyConfig = PageCachePolicyConfig.fromConfig(configReader);
     queryCacheConfig = QueryCacheConfig.fromConfig(configReader);
     warmerConfig = WarmerConfig.fromConfig(configReader);
     virtualSharding = configReader.getBoolean("virtualSharding", false);
@@ -200,12 +203,22 @@ public class NrtsearchConfig {
             "mmapGrouping",
             o -> DirectoryFactory.parseMMapGrouping(o.toString()),
             DirectoryFactory.MMapGrouping.SEGMENT);
+    mmapReadAdvice =
+        configReader.get(
+            "mmapReadAdvice",
+            o -> DirectoryFactory.parseMMapReadAdvice(o.toString()),
+            DirectoryFactory.MMapReadAdvice.NONE);
     useSeparateCommitExecutor = configReader.getBoolean("useSeparateCommitExecutor", false);
-    requireIdField = configReader.getBoolean("requireIdField", false);
+    requireIdField = configReader.getBoolean("requireIdField", true);
     s3RefreshUpload = configReader.getBoolean("s3RefreshUpload", false);
     s3ReplicaRefreshDownload = configReader.getBoolean("s3ReplicaRefreshDownload", false);
     s3RefreshNotifyAfterUpload = configReader.getBoolean("s3RefreshNotifyAfterUpload", false);
     isolatedReplicaConfig = IsolatedReplicaConfig.fromConfig(configReader);
+    securityConfig = SecurityConfig.fromConfig(configReader);
+    highAvailabilityConfig = HighAvailabilityConfig.fromConfig(configReader);
+    if (highAvailabilityConfig.isEnabled()) {
+      checkHighAvailabilityIdentity(nodeName, hostName);
+    }
 
     List<String> indicesWithOverrides = configReader.getKeysOrEmpty("indexLiveSettingsOverrides");
     Map<String, IndexLiveSettings> liveSettingsMap = new HashMap<>();
@@ -294,8 +307,29 @@ public class NrtsearchConfig {
     return this.pluginSearchPath;
   }
 
+  /**
+   * Get the preload config for indices without index specific page cache rules.
+   *
+   * @return preload config for the global page cache rules
+   * @deprecated use {@link #getPreloadConfig(String)}, which includes index specific rules
+   */
+  @Deprecated
   public IndexPreloadConfig getPreloadConfig() {
-    return preloadConfig;
+    return new IndexPreloadConfig(pageCachePolicyConfig.getGlobalPolicy());
+  }
+
+  /**
+   * Get the preload config for an index, based on its page cache policy.
+   *
+   * @param indexName index name
+   * @return index preload config
+   */
+  public IndexPreloadConfig getPreloadConfig(String indexName) {
+    return new IndexPreloadConfig(pageCachePolicyConfig.forIndex(indexName));
+  }
+
+  public PageCachePolicyConfig getPageCachePolicyConfig() {
+    return pageCachePolicyConfig;
   }
 
   public QueryCacheConfig getQueryCacheConfig() {
@@ -408,6 +442,10 @@ public class NrtsearchConfig {
     return mmapGrouping;
   }
 
+  public DirectoryFactory.MMapReadAdvice getMMapReadAdvice() {
+    return mmapReadAdvice;
+  }
+
   public IndexLiveSettings getLiveSettingsOverride(String indexName) {
     return indexLiveSettingsOverrides.getOrDefault(
         indexName, IndexLiveSettings.newBuilder().build());
@@ -439,6 +477,35 @@ public class NrtsearchConfig {
 
   public IsolatedReplicaConfig getIsolatedReplicaConfig() {
     return isolatedReplicaConfig;
+  }
+
+  public SecurityConfig getSecurityConfig() {
+    return securityConfig;
+  }
+
+  public HighAvailabilityConfig getHighAvailabilityConfig() {
+    return highAvailabilityConfig;
+  }
+
+  /**
+   * With high availability on, other processes find this one by its nodeName and hostName, so
+   * neither may be blank (an unset {@code ${VAR}} is blank) or the default.
+   */
+  private static void checkHighAvailabilityIdentity(String nodeName, String hostName) {
+    if (nodeName.isBlank() || DEFAULT_NODE_NAME.equals(nodeName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a nodeName unique to each process; it must not be blank"
+              + " or the default \""
+              + DEFAULT_NODE_NAME
+              + "\"");
+    }
+    if (hostName.isBlank() || DEFAULT_HOSTNAME.equals(hostName)) {
+      throw new IllegalArgumentException(
+          "High availability requires a hostName other processes can reach; it must not be"
+              + " blank or the default \""
+              + DEFAULT_HOSTNAME
+              + "\"");
+    }
   }
 
   /**

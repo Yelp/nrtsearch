@@ -47,7 +47,7 @@ In the home directory.
 ./gradlew clean installDist test
 ```
 
-Note: This code has been tested on *Java21*
+Note: Java 25 or later is required
 
 
 # Run gRPC Server
@@ -93,16 +93,6 @@ cat settings.json
 }
 ```
 
-## Start Index
-
-```
-./build/install/nrtsearch/bin/nrtsearch_client startIndex -f startIndex.json
-cat startIndex.json
-{
-  "indexName" : "testIdx"
-}
-```
-
 ## RegisterFields
 
 ```
@@ -111,10 +101,20 @@ cat registerFields.json
 {             "indexName": "testIdx",
               "field":
               [
-                      { "name": "doc_id", "type": "ATOM", "storeDocValues": true},
+                      { "name": "doc_id", "type": "_ID", "storeDocValues": true},
                       { "name": "vendor_name", "type": "TEXT" , "search": true, "store": true},
                       { "name": "license_no",  "type": "INT", "multiValued": true, "storeDocValues": true}
               ]
+}
+```
+
+## Start Index
+
+```
+./build/install/nrtsearch/bin/nrtsearch_client startIndex -f startIndex.json
+cat startIndex.json
+{
+  "indexName" : "testIdx"
 }
 ```
 

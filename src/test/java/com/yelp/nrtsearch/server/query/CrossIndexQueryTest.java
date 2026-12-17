@@ -93,6 +93,9 @@ public class CrossIndexQueryTest extends ServerTestCase {
               AddDocumentRequest.newBuilder()
                   .setIndexName(PRIMARY_INDEX)
                   .putFields(
+                      "id",
+                      AddDocumentRequest.MultiValuedField.newBuilder().addValue(doc[0]).build())
+                  .putFields(
                       "biz_id_primary",
                       AddDocumentRequest.MultiValuedField.newBuilder().addValue(doc[0]).build())
                   .putFields(
@@ -129,6 +132,11 @@ public class CrossIndexQueryTest extends ServerTestCase {
           java.util.stream.Stream.of(
               AddDocumentRequest.newBuilder()
                   .setIndexName(SECONDARY_INDEX)
+                  .putFields(
+                      "id",
+                      AddDocumentRequest.MultiValuedField.newBuilder()
+                          .addValue(doc[0] + "_" + doc[1])
+                          .build())
                   .putFields(
                       "biz_id_secondary",
                       AddDocumentRequest.MultiValuedField.newBuilder().addValue(doc[0]).build())

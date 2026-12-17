@@ -1226,11 +1226,11 @@ public class StateBackendServerTest {
     assertTrue(primaryServer.indices().isEmpty());
     createIndex();
 
-    startIndexOnServer(primaryServer, Mode.PRIMARY);
-
     primaryServer.registerFields("test_index", fields1);
     IndexStateInfo indexStateInfo = getIndexState("test_index", primaryServer);
     assertEquals(3, indexStateInfo.getFieldsCount());
+
+    startIndexOnServer(primaryServer, Mode.PRIMARY);
 
     primaryServer.addDocs(docs3.stream());
     primaryServer.commit("test_index");

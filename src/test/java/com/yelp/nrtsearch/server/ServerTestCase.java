@@ -161,7 +161,7 @@ public class ServerTestCase {
   public void setUpClass() throws Exception {
     testServer =
         TestServer.builder(folder)
-            .withPlugins(getPlugins(null))
+            .withPluginsProvider(this::getPlugins)
             .withAdditionalConfig(getExtraConfig())
             .build();
     initIndices();

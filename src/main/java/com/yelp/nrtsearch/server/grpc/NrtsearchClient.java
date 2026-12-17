@@ -19,6 +19,8 @@ import static com.yelp.nrtsearch.server.grpc.ReplicationServerClient.MAX_MESSAGE
 
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
+import io.grpc.ChannelCredentials;
+import io.grpc.Grpc;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
 import io.grpc.Metadata;
@@ -70,6 +72,32 @@ public class NrtsearchClient implements Closeable {
             .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE)
             .build(),
         metadata);
+  }
+
+  /**
+   * Construct client connecting over TLS.
+   *
+   * @param credentials channel credentials, e.g. from {@link ClientTlsCredentials}
+   * @param authority name to verify in the server certificate, or null to use {@code host}
+   */
+  public NrtsearchClient(
+      String host,
+      int port,
+      Map<String, String> metadata,
+      ChannelCredentials credentials,
+      String authority) {
+    this(secureChannel(host, port, credentials, authority), metadata);
+  }
+
+  private static ManagedChannel secureChannel(
+      String host, int port, ChannelCredentials credentials, String authority) {
+    ManagedChannelBuilder<?> builder =
+        Grpc.newChannelBuilderForAddress(host, port, credentials)
+            .maxInboundMessageSize(MAX_MESSAGE_BYTES_SIZE);
+    if (authority != null) {
+      builder.overrideAuthority(authority);
+    }
+    return builder.build();
   }
 
   /** Construct client for accessing NrtsearchServer server using the existing channel. */

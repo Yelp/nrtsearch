@@ -64,6 +64,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.rules.TemporaryFolder;
@@ -762,7 +763,8 @@ public class TestServer {
     private boolean writeDiscoveryFile = false;
 
     private String additionalConfig = "";
-    private List<Plugin> plugins = Collections.emptyList();
+    private Function<NrtsearchConfig, List<Plugin>> pluginsProvider =
+        config -> Collections.emptyList();
     private final int serverPort = 0;
 
     Builder(TemporaryFolder folder) {
@@ -836,7 +838,16 @@ public class TestServer {
     }
 
     public Builder withPlugins(List<Plugin> plugins) {
-      this.plugins = plugins;
+      this.pluginsProvider = config -> plugins;
+      return this;
+    }
+
+    /**
+     * Provide plugins that need the server configuration to be created. The provider is called with
+     * the {@link NrtsearchConfig} the server will use.
+     */
+    public Builder withPluginsProvider(Function<NrtsearchConfig, List<Plugin>> pluginsProvider) {
+      this.pluginsProvider = pluginsProvider;
       return this;
     }
 
@@ -856,11 +867,13 @@ public class TestServer {
               warmingConfig(),
               "syncInitialNrtPoint: " + syncInitialNrtPoint,
               additionalConfig);
+      NrtsearchConfig configuration =
+          new NrtsearchConfig(new ByteArrayInputStream(configFile.getBytes()));
       return new TestServer(
-          new NrtsearchConfig(new ByteArrayInputStream(configFile.getBytes())),
+          configuration,
           writeDiscoveryFile,
           Paths.get(folder.getRoot().toString(), DISCOVERY_FILE),
-          plugins);
+          pluginsProvider.apply(configuration));
     }
 
     private String backendConfig() {

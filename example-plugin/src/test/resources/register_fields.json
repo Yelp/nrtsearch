@@ -2,6 +2,11 @@
   "indexName": "test_index",
   "field": [
     {
+      "name": "id",
+      "type": "_ID",
+      "storeDocValues": true
+    },
+    {
       "name": "field1",
       "type": "TEXT",
       "search": true,

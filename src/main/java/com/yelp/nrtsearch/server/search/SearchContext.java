@@ -27,6 +27,7 @@ import com.yelp.nrtsearch.server.search.multiretriever.MultiRetrieverContext;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager.SearcherAndTaxonomy;
 import org.apache.lucene.search.Query;
@@ -44,7 +45,7 @@ public class SearchContext implements FieldFetchContext {
   private final int topHits;
   private final Map<String, FieldDef> queryFields;
   private final Map<String, FieldDef> retrieveFields;
-  private final Query query;
+  private final Supplier<Query> finalQuery;
   private final DocCollector collector;
   private final FetchTasks fetchTasks;
   private final List<RescoreTask> rescorers;
@@ -73,7 +74,7 @@ public class SearchContext implements FieldFetchContext {
     this.topHits = builder.topHits;
     this.queryFields = builder.queryFields;
     this.retrieveFields = builder.retrieveFields;
-    this.query = builder.query;
+    this.finalQuery = builder.finalQuery;
     this.collector = builder.collector;
     this.fetchTasks = builder.fetchTasks;
     this.rescorers = builder.rescorers;
@@ -152,9 +153,23 @@ public class SearchContext implements FieldFetchContext {
     return retrieveFields;
   }
 
-  /** Get final lucene query to perform. */
+  /**
+   * Get the lucene query to perform. Same as {@link #getRewrittenQuery()}, kept for compatibility
+   * with existing callers.
+   *
+   * @throws IllegalStateException if the query is not available yet
+   */
   public Query getQuery() {
-    return query;
+    return getRewrittenQuery();
+  }
+
+  /**
+   * Get the final rewritten lucene query, including knn resolution and drill downs.
+   *
+   * @throws IllegalStateException if the query is not available yet
+   */
+  public Query getRewrittenQuery() {
+    return finalQuery.get();
   }
 
   /** Get collector for query. */
@@ -217,7 +232,7 @@ public class SearchContext implements FieldFetchContext {
     Objects.requireNonNull(searcherAndTaxonomy);
     Objects.requireNonNull(queryFields);
     Objects.requireNonNull(retrieveFields);
-    Objects.requireNonNull(query);
+    Objects.requireNonNull(finalQuery);
     Objects.requireNonNull(collector);
     Objects.requireNonNull(fetchTasks);
     Objects.requireNonNull(rescorers);
@@ -255,7 +270,7 @@ public class SearchContext implements FieldFetchContext {
     private int topHits = -1;
     private Map<String, FieldDef> queryFields;
     private Map<String, FieldDef> retrieveFields;
-    private Query query;
+    private Supplier<Query> finalQuery;
     private DocCollector collector;
     private FetchTasks fetchTasks;
     private List<RescoreTask> rescorers;
@@ -331,9 +346,13 @@ public class SearchContext implements FieldFetchContext {
       return this;
     }
 
-    /** Set final lucene query to perform. */
-    public Builder setQuery(Query query) {
-      this.query = query;
+    /**
+     * Set supplier of the final rewritten lucene query to perform. The supplier is called on every
+     * read, so it must return the same query each time. It may throw {@link IllegalStateException}
+     * if the query is not available yet.
+     */
+    public Builder setFinalQuery(Supplier<Query> finalQuery) {
+      this.finalQuery = finalQuery;
       return this;
     }
 

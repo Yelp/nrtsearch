@@ -90,9 +90,9 @@ public class UpdateFieldsTest {
                 true, Mode.PRIMARY, 0, IndexStartConfig.IndexDataLocationType.LOCAL)
             .build();
     server.createIndex("test_index");
-    server.startPrimaryIndex("test_index", -1, null);
     server.registerFields(
         "test_index", getFieldsFromResourceFile("/registerFieldsUpdateFields.json").getFieldList());
+    server.startPrimaryIndex("test_index", -1, null);
     assertEquals(
         createExpectedFieldMap(), getIndexState(server).getIndexStateInfo().getFieldsMap());
     return server;
