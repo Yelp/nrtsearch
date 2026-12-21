@@ -18,6 +18,7 @@ package com.yelp.nrtsearch.server.field;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
@@ -33,7 +34,13 @@ import com.yelp.nrtsearch.server.grpc.AddDocumentRequest.MultiValuedField;
 import com.yelp.nrtsearch.server.grpc.Polygon;
 import java.io.IOException;
 import java.util.*;
+import org.apache.lucene.document.BinaryDocValuesField;
 import org.apache.lucene.document.Document;
+import org.apache.lucene.document.LatLonShape;
+import org.apache.lucene.document.ShapeField;
+import org.apache.lucene.document.StoredField;
+import org.apache.lucene.index.IndexableField;
+import org.apache.lucene.index.LeafReaderContext;
 import org.junit.Test;
 
 public class PolygonFieldDefTest extends ServerTestCase {
@@ -502,5 +509,305 @@ public class PolygonFieldDefTest extends ServerTestCase {
     assertEquals("field", updatedFieldDef.getName());
     assertTrue(fieldDef.hasDocValues());
     assertFalse(updatedFieldDef.hasDocValues());
+  }
+
+  private static LatLng latLng(double lat, double lon) {
+    return LatLng.newBuilder().setLatitude(lat).setLongitude(lon).build();
+  }
+
+  private PolygonfieldDef searchableFieldDef() {
+    return createFieldDef(Field.newBuilder().setName("test_field").setSearch(true).build());
+  }
+
+  private PolygonfieldDef nonSearchableFieldDef() {
+    return createFieldDef(
+        Field.newBuilder().setName("test_field").setSearch(false).setStore(true).build());
+  }
+
+  // open square polygon, lat 0-1, lon 100-101
+  private static Polygon openSquare() {
+    return Polygon.newBuilder()
+        .addPoints(latLng(0, 100))
+        .addPoints(latLng(0, 101))
+        .addPoints(latLng(1, 101))
+        .addPoints(latLng(1, 100))
+        .build();
+  }
+
+  private static org.apache.lucene.geo.Polygon luceneSquare(
+      org.apache.lucene.geo.Polygon... holes) {
+    return new org.apache.lucene.geo.Polygon(
+        new double[] {0, 0, 1, 1, 0}, new double[] {100, 101, 101, 100, 100}, holes);
+  }
+
+  private static GeoPolygonQuery polygonQuery(Polygon... polygons) {
+    return GeoPolygonQuery.newBuilder()
+        .setField("test_field")
+        .addAllPolygons(Arrays.asList(polygons))
+        .build();
+  }
+
+  @Test
+  public void testGetType() {
+    assertEquals("POLYGON", searchableFieldDef().getType());
+  }
+
+  @Test
+  public void testAnalyzerNotAllowed() {
+    Analyzer analyzer = Analyzer.newBuilder().setPredefined("standard").build();
+    for (Field field :
+        List.of(
+            Field.newBuilder().setAnalyzer(analyzer).build(),
+            Field.newBuilder().setIndexAnalyzer(analyzer).build(),
+            Field.newBuilder().setSearchAnalyzer(analyzer).build())) {
+      IllegalArgumentException e =
+          assertThrows(IllegalArgumentException.class, () -> createFieldDef(field));
+      assertEquals("no analyzer allowed on polygon field", e.getMessage());
+    }
+  }
+
+  @Test
+  public void testParseDocumentField_storedWithDocValues() {
+    PolygonfieldDef fieldDef =
+        createFieldDef(
+            Field.newBuilder().setSearch(true).setStore(true).setStoreDocValues(true).build());
+    Document document = new Document();
+    String polygonJson = buildRectPolygon(0, 100, 1, 101);
+    fieldDef.parseDocumentField(document, List.of(polygonJson), List.of());
+
+    IndexableField[] fields = document.getFields("test_field");
+    int shapeFields = 0;
+    int storedFields = 0;
+    int docValueFields = 0;
+    for (IndexableField field : fields) {
+      if (field instanceof ShapeField.Triangle) {
+        shapeFields++;
+      } else if (field instanceof StoredField) {
+        storedFields++;
+        assertEquals(
+            ObjectFieldDef.jsonToStruct(polygonJson),
+            fieldDef.getStoredFieldValue(field.storedValue()).getStructValue());
+      } else if (field instanceof BinaryDocValuesField) {
+        docValueFields++;
+      } else {
+        fail("Unexpected field: " + field);
+      }
+    }
+    assertEquals(
+        LatLonShape.createIndexableFields("test_field", luceneSquare()).length, shapeFields);
+    assertEquals(1, storedFields);
+    assertEquals(1, docValueFields);
+  }
+
+  @Test
+  public void testParseDocumentField_multipleValues() {
+    PolygonfieldDef fieldDef = searchableFieldDef();
+    String polygonJson = buildRectPolygon(0, 100, 1, 101);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                fieldDef.parseDocumentField(
+                    new Document(), List.of(polygonJson, polygonJson), List.of()));
+    assertEquals("polygon length cannot be more than 1.", e.getMessage());
+  }
+
+  @Test
+  public void testParseDocumentField_invalidGeoJson() {
+    PolygonfieldDef fieldDef = searchableFieldDef();
+    RuntimeException e =
+        assertThrows(
+            RuntimeException.class,
+            () -> fieldDef.parseDocumentField(new Document(), List.of("not geojson"), List.of()));
+    assertTrue(e.getMessage().startsWith("Invalid geojson not geojson"));
+  }
+
+  @Test
+  public void testParseDocumentField_multiPolygon() {
+    PolygonfieldDef fieldDef = searchableFieldDef();
+    String multiPolygon =
+        "{\"type\": \"MultiPolygon\", \"coordinates\": ["
+            + "[[[100.0, 0.0], [101.0, 0.0], [101.0, 1.0], [100.0, 1.0], [100.0, 0.0]]],"
+            + "[[[102.0, 2.0], [103.0, 2.0], [103.0, 3.0], [102.0, 3.0], [102.0, 2.0]]]]}";
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> fieldDef.parseDocumentField(new Document(), List.of(multiPolygon), List.of()));
+    assertEquals("Multipolygon not supported", e.getMessage());
+  }
+
+  @Test
+  public void testGetDocValues_noDocValues() {
+    PolygonfieldDef fieldDef = searchableFieldDef();
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> fieldDef.getDocValues(mock(LeafReaderContext.class)));
+    assertEquals("Unsupported doc value type NONE for field test_field", e.getMessage());
+  }
+
+  @Test
+  public void testGeoPolygonQuery_openPolygonIsClosed() {
+    assertEquals(
+        LatLonShape.newPolygonQuery(
+            "test_field", ShapeField.QueryRelation.INTERSECTS, luceneSquare()),
+        searchableFieldDef().getGeoPolygonQuery(polygonQuery(openSquare())));
+  }
+
+  @Test
+  public void testGeoPolygonQuery_explicitlyClosedPolygon() {
+    Polygon closed = openSquare().toBuilder().addPoints(latLng(0, 100)).build();
+    PolygonfieldDef fieldDef = searchableFieldDef();
+    assertEquals(
+        fieldDef.getGeoPolygonQuery(polygonQuery(openSquare())),
+        fieldDef.getGeoPolygonQuery(polygonQuery(closed)));
+  }
+
+  @Test
+  public void testGeoPolygonQuery_multiplePolygons() {
+    Polygon other =
+        Polygon.newBuilder()
+            .addPoints(latLng(40, -75))
+            .addPoints(latLng(40, -74))
+            .addPoints(latLng(41, -74))
+            .build();
+    org.apache.lucene.geo.Polygon luceneOther =
+        new org.apache.lucene.geo.Polygon(
+            new double[] {40, 40, 41, 40}, new double[] {-75, -74, -74, -75});
+    assertEquals(
+        LatLonShape.newPolygonQuery(
+            "test_field", ShapeField.QueryRelation.INTERSECTS, luceneSquare(), luceneOther),
+        searchableFieldDef().getGeoPolygonQuery(polygonQuery(openSquare(), other)));
+  }
+
+  @Test
+  public void testGeoPolygonQuery_withHole() {
+    Polygon hole =
+        Polygon.newBuilder()
+            .addPoints(latLng(0.25, 100.25))
+            .addPoints(latLng(0.25, 100.75))
+            .addPoints(latLng(0.75, 100.75))
+            .addPoints(latLng(0.75, 100.25))
+            .build();
+    Polygon withHole = openSquare().toBuilder().addHoles(hole).build();
+    org.apache.lucene.geo.Polygon luceneHole =
+        new org.apache.lucene.geo.Polygon(
+            new double[] {0.25, 0.25, 0.75, 0.75, 0.25},
+            new double[] {100.25, 100.75, 100.75, 100.25, 100.25});
+    assertEquals(
+        LatLonShape.newPolygonQuery(
+            "test_field", ShapeField.QueryRelation.INTERSECTS, luceneSquare(luceneHole)),
+        searchableFieldDef().getGeoPolygonQuery(polygonQuery(withHole)));
+  }
+
+  @Test
+  public void testGeoPolygonQuery_holeExcludesIndexedPolygon() {
+    // query polygon surrounds doc "1" (lat 0-1, lon 100-101), but doc "1" lies entirely in the hole
+    Polygon hole =
+        Polygon.newBuilder()
+            .addPoints(latLng(-0.5, 99.5))
+            .addPoints(latLng(-0.5, 101.5))
+            .addPoints(latLng(1.5, 101.5))
+            .addPoints(latLng(1.5, 99.5))
+            .build();
+    Polygon queryPolygon =
+        Polygon.newBuilder()
+            .addPoints(latLng(2.0, 99.0))
+            .addPoints(latLng(2.0, 102.0))
+            .addPoints(latLng(-1.0, 102.0))
+            .addPoints(latLng(-1.0, 99.0))
+            .addHoles(hole)
+            .build();
+    GeoPolygonQuery geoPolygonQuery =
+        GeoPolygonQuery.newBuilder().setField("polygon").addPolygons(queryPolygon).build();
+    SearchResponse response =
+        doQuery(Query.newBuilder().setGeoPolygonQuery(geoPolygonQuery).build(), "doc_id");
+    assertEquals(0, response.getHitsCount());
+  }
+
+  @Test
+  public void testGeoPolygonQuery_tooFewPoints() {
+    Polygon twoPoints =
+        Polygon.newBuilder().addPoints(latLng(0, 100)).addPoints(latLng(1, 101)).build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> searchableFieldDef().getGeoPolygonQuery(polygonQuery(twoPoints)));
+    assertEquals("Polygon must have at least three points", e.getMessage());
+  }
+
+  @Test
+  public void testGeoPolygonQuery_closedTooFewPoints() {
+    Polygon closedThreePoints =
+        Polygon.newBuilder()
+            .addPoints(latLng(0, 100))
+            .addPoints(latLng(1, 101))
+            .addPoints(latLng(0, 100))
+            .build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> searchableFieldDef().getGeoPolygonQuery(polygonQuery(closedThreePoints)));
+    assertEquals("Closed Polygon must have at least four points", e.getMessage());
+  }
+
+  @Test
+  public void testGeoPolygonQuery_invalidHole() {
+    Polygon withBadHole =
+        openSquare().toBuilder()
+            .addHoles(Polygon.newBuilder().addPoints(latLng(0.5, 100.5)).build())
+            .build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> searchableFieldDef().getGeoPolygonQuery(polygonQuery(withBadHole)));
+    assertEquals("Polygon must have at least three points", e.getMessage());
+  }
+
+  @Test
+  public void testGeoPolygonQuery_noPolygons() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> searchableFieldDef().getGeoPolygonQuery(polygonQuery()));
+    assertEquals("GeoPolygonQuery must contain at least one polygon", e.getMessage());
+  }
+
+  @Test
+  public void testGeoPolygonQuery_notSearchable() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> nonSearchableFieldDef().getGeoPolygonQuery(polygonQuery(openSquare())));
+    assertEquals("field test_field is not searchable", e.getMessage());
+  }
+
+  @Test
+  public void testGeoRadiusQuery_notSearchable() {
+    GeoRadiusQuery query =
+        GeoRadiusQuery.newBuilder()
+            .setField("test_field")
+            .setCenter(latLng(0.5, 100.5))
+            .setRadius("100 km")
+            .build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class, () -> nonSearchableFieldDef().getGeoRadiusQuery(query));
+    assertEquals("field test_field is not searchable", e.getMessage());
+  }
+
+  @Test
+  public void testGeoBoundingBoxQuery_notSearchable() {
+    GeoBoundingBoxQuery query =
+        GeoBoundingBoxQuery.newBuilder()
+            .setField("test_field")
+            .setTopLeft(latLng(2.0, 99.0))
+            .setBottomRight(latLng(-1.0, 102.0))
+            .build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> nonSearchableFieldDef().getGeoBoundingBoxQuery(query));
+    assertEquals("field test_field is not searchable", e.getMessage());
   }
 }
