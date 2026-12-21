@@ -17,6 +17,54 @@
       "type": "INT",
       "search": true,
       "storeDocValues": true
+    },
+    {
+      "name": "long_multi",
+      "type": "LONG",
+      "storeDocValues": true,
+      "multiValued": true
+    },
+    {
+      "name": "float_field",
+      "type": "FLOAT",
+      "storeDocValues": true
+    },
+    {
+      "name": "double_field",
+      "type": "DOUBLE",
+      "storeDocValues": true
+    },
+    {
+      "name": "boolean_field",
+      "type": "BOOLEAN",
+      "storeDocValues": true
+    },
+    {
+      "name": "date_field",
+      "type": "DATE_TIME",
+      "storeDocValues": true,
+      "dateTimeFormat": "epoch_millis"
+    },
+    {
+      "name": "atom_dv",
+      "type": "ATOM",
+      "storeDocValues": true
+    },
+    {
+      "name": "atom_stored",
+      "type": "ATOM",
+      "store": true
+    },
+    {
+      "name": "text_stored",
+      "type": "TEXT",
+      "search": true,
+      "store": true
+    },
+    {
+      "name": "lat_lon",
+      "type": "LAT_LON",
+      "storeDocValues": true
     }
   ]
 }

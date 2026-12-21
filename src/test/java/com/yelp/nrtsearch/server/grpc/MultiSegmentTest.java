@@ -16,12 +16,17 @@
 package com.yelp.nrtsearch.server.grpc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
+import com.google.protobuf.BoolValue;
+import com.google.protobuf.Int32Value;
 import com.yelp.nrtsearch.server.ServerTestCase;
+import com.yelp.nrtsearch.server.index.IndexState;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.apache.lucene.facet.taxonomy.SearcherTaxonomyManager;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.LeafReaderContext;
@@ -32,6 +37,20 @@ public class MultiSegmentTest extends ServerTestCase {
   private static final String TEST_INDEX = "test_index";
   private static final int NUM_DOCS = 100;
   private static final int SEGMENT_CHUNK = 10;
+  private static final List<String> ALL_FIELDS =
+      List.of(
+          "doc_id",
+          "int_score",
+          "int_field",
+          "long_multi",
+          "float_field",
+          "double_field",
+          "boolean_field",
+          "date_field",
+          "atom_dv",
+          "atom_stored",
+          "text_stored",
+          "lat_lon");
 
   @Override
   public List<String> getIndices() {
@@ -43,8 +62,30 @@ public class MultiSegmentTest extends ServerTestCase {
     return getFieldsFromResourceFile("/registerFieldsMultiSegment.json");
   }
 
+  /**
+   * Index live settings to apply before documents are added. Subclasses override this to configure
+   * parallel fetch.
+   */
+  protected IndexLiveSettings getIndexLiveSettings() {
+    return null;
+  }
+
+  private static void setLiveSettings(IndexLiveSettings liveSettings) {
+    getGrpcServer()
+        .getBlockingStub()
+        .liveSettingsV2(
+            LiveSettingsV2Request.newBuilder()
+                .setIndexName(TEST_INDEX)
+                .setLiveSettings(liveSettings)
+                .build());
+  }
+
   @Override
   public void initIndex(String name) throws Exception {
+    IndexLiveSettings liveSettings = getIndexLiveSettings();
+    if (liveSettings != null) {
+      setLiveSettings(liveSettings);
+    }
     IndexWriter writer = getGlobalState().getIndexOrThrow(name).getShard(0).writer;
     // don't want any merges for these tests
     writer.getConfig().setMergePolicy(NoMergePolicy.INSTANCE);
@@ -76,6 +117,49 @@ public class MultiSegmentTest extends ServerTestCase {
                   "int_field",
                   AddDocumentRequest.MultiValuedField.newBuilder()
                       .addValue(String.valueOf(id))
+                      .build())
+              .putFields(
+                  "long_multi",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(id * 1000L))
+                      .addValue(String.valueOf(-id))
+                      .build())
+              .putFields(
+                  "float_field",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(id + 0.5f))
+                      .build())
+              .putFields(
+                  "double_field",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(id + 0.25))
+                      .build())
+              .putFields(
+                  "boolean_field",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(id % 2 == 0))
+                      .build())
+              .putFields(
+                  "date_field",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(1600000000000L + id))
+                      .build())
+              .putFields(
+                  "atom_dv",
+                  AddDocumentRequest.MultiValuedField.newBuilder().addValue("atom_" + id).build())
+              .putFields(
+                  "atom_stored",
+                  AddDocumentRequest.MultiValuedField.newBuilder().addValue("stored_" + id).build())
+              .putFields(
+                  "text_stored",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue("text value " + id)
+                      .build())
+              .putFields(
+                  "lat_lon",
+                  AddDocumentRequest.MultiValuedField.newBuilder()
+                      .addValue(String.valueOf(id % 90))
+                      .addValue(String.valueOf(-(id % 180)))
                       .build())
               .build());
 
@@ -215,6 +299,96 @@ public class MultiSegmentTest extends ServerTestCase {
                   + "    %<d.0 = double(int_score)",
               NUM_DOCS - i);
       assertEquals(expectedExplain, explain.trim());
+    }
+  }
+
+  /**
+   * Fetch every field type in the index (doc values, stored only, multi valued, lat/lon, plus a
+   * virtual field and explain) with the configured fetch mode, then again with serial fetch, and
+   * verify both produce identical hits.
+   */
+  @Test
+  public void testParallelFetchMatchesSerial() throws IOException {
+    SearchRequest.Builder requestBuilder =
+        SearchRequest.newBuilder()
+            .setIndexName(TEST_INDEX)
+            .setStartHit(0)
+            .setTopHits(NUM_DOCS)
+            .addAllRetrieveFields(ALL_FIELDS)
+            .addRetrieveFields("virtual_score")
+            .addVirtualFields(
+                VirtualField.newBuilder()
+                    .setName("virtual_score")
+                    .setScript(Script.newBuilder().setLang("js").setSource("_score * 2").build())
+                    .build())
+            .setExplain(true)
+            .setQuery(
+                Query.newBuilder()
+                    .setFunctionScoreQuery(
+                        FunctionScoreQuery.newBuilder()
+                            .setScript(
+                                Script.newBuilder().setLang("js").setSource("int_score").build())
+                            .setQuery(
+                                Query.newBuilder()
+                                    .setRangeQuery(
+                                        RangeQuery.newBuilder()
+                                            .setField("int_field")
+                                            .setLower("0")
+                                            .setUpper(String.valueOf(NUM_DOCS))
+                                            .build())
+                                    .build())
+                            .build())
+                    .build());
+    SearchRequest request = requestBuilder.build();
+
+    SearchResponse configuredResponse = getGrpcServer().getBlockingStub().search(request);
+
+    IndexState.ParallelFetchConfig original =
+        getGlobalState().getIndexOrThrow(TEST_INDEX).getParallelFetchConfig();
+    SearchResponse serialResponse;
+    try {
+      // a chunk size larger than the hit and field count forces single threaded fetch
+      setLiveSettings(
+          IndexLiveSettings.newBuilder()
+              .setParallelFetchByField(BoolValue.of(false))
+              .setParallelFetchChunkSize(Int32Value.of(Integer.MAX_VALUE))
+              .build());
+      serialResponse = getGrpcServer().getBlockingStub().search(request);
+    } finally {
+      setLiveSettings(
+          IndexLiveSettings.newBuilder()
+              .setParallelFetchByField(BoolValue.of(original.parallelFetchByField()))
+              .setParallelFetchChunkSize(Int32Value.of(original.parallelFetchChunkSize()))
+              .build());
+    }
+
+    assertEquals(NUM_DOCS, configuredResponse.getHitsCount());
+    assertEquals(serialResponse.getHitsCount(), configuredResponse.getHitsCount());
+    for (int i = 0; i < configuredResponse.getHitsCount(); ++i) {
+      SearchResponse.Hit configuredHit = configuredResponse.getHits(i);
+      SearchResponse.Hit serialHit = serialResponse.getHits(i);
+      assertEquals(serialHit, configuredHit);
+
+      // sanity check that values were actually populated
+      Map<String, SearchResponse.Hit.CompositeFieldValue> fields = configuredHit.getFieldsMap();
+      assertEquals(ALL_FIELDS.size() + 1, fields.size());
+      for (Map.Entry<String, SearchResponse.Hit.CompositeFieldValue> entry : fields.entrySet()) {
+        assertFalse(
+            "No value for field " + entry.getKey(), entry.getValue().getFieldValueList().isEmpty());
+      }
+      int id =
+          Integer.parseInt(
+              configuredHit.getFieldsOrThrow("doc_id").getFieldValue(0).getTextValue());
+      assertEquals(i, id);
+      assertEquals(
+          "stored_" + id,
+          configuredHit.getFieldsOrThrow("atom_stored").getFieldValue(0).getTextValue());
+      assertEquals(
+          2.0 * (NUM_DOCS - id),
+          configuredHit.getFieldsOrThrow("virtual_score").getFieldValue(0).getDoubleValue(),
+          0.0);
+      assertEquals(2, configuredHit.getFieldsOrThrow("long_multi").getFieldValueCount());
+      assertFalse(configuredHit.getExplain().isEmpty());
     }
   }
 }
