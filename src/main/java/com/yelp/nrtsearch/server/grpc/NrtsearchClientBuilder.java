@@ -15,11 +15,16 @@
  */
 package com.yelp.nrtsearch.server.grpc;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.gson.Gson;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -181,37 +186,67 @@ public interface NrtsearchClientBuilder<T> {
       this.maxBufferLen = maxBufferLen;
     }
 
-    private void updateMultiValuedFielduilder(
-        AddDocumentRequest.MultiValuedField.Builder builder, Object value) {
-      if (value instanceof List) {
-        for (Object eachValue : (List) value) {
-          updateMultiValuedFielduilder(builder, eachValue);
+    /**
+     * Integral numbers with more digits than this are sent as written, rather than being expanded
+     * into a (possibly huge) integer string, e.g. 1e100000.
+     */
+    private static final int MAX_EXPANDED_INTEGER_DIGITS = 1000;
+
+    private void addFieldValues(
+        AddDocumentRequest.MultiValuedField.Builder builder, JsonElement value) {
+      if (value.isJsonArray()) {
+        for (JsonElement eachValue : value.getAsJsonArray()) {
+          addFieldValues(builder, eachValue);
         }
-      } else if (value instanceof Double) {
-        Double doubleValue = (Double) value;
-        if (doubleValue % 1 == 0) {
-          // gson converts all numbers to doubles, but we want to preserve Long
-          // e.g. long a=14 becomes 14.0 and Long.of("14.0") fails with NumberFormatException
-          builder.addValue(String.valueOf(doubleValue.longValue()));
+      } else if (value.isJsonPrimitive()) {
+        JsonPrimitive primitive = value.getAsJsonPrimitive();
+        if (primitive.isNumber()) {
+          builder.addValue(numberToString(primitive.getAsNumber().toString()));
         } else {
-          builder.addValue(String.valueOf(doubleValue));
+          builder.addValue(primitive.getAsString());
         }
       } else {
-        builder.addValue(String.valueOf(value));
+        builder.addValue(value.toString());
       }
     }
 
+    /**
+     * Convert a JSON number to the string value sent to the server. Integral values are sent as
+     * exact integers (14.0 and 1.4e1 become "14"), so they can be parsed by integer fields. Other
+     * values are sent exactly as written in the JSON, so no precision is lost.
+     */
+    static String numberToString(String numberText) {
+      BigDecimal decimal;
+      try {
+        decimal = new BigDecimal(numberText);
+      } catch (NumberFormatException e) {
+        return numberText;
+      }
+      if (decimal.signum() == 0) {
+        return "0";
+      }
+      BigDecimal stripped = decimal.stripTrailingZeros();
+      if (stripped.scale() <= 0
+          && stripped.precision() - stripped.scale() <= MAX_EXPANDED_INTEGER_DIGITS) {
+        return stripped.toBigIntegerExact().toString();
+      }
+      return numberText;
+    }
+
+    @VisibleForTesting
     AddDocumentRequest buildAddDocumentRequest(String lineStr) {
-      Map<String, Object> line = gson.fromJson(lineStr, Map.class);
+      // Parse into a JsonObject, which keeps numbers as written (as LazilyParsedNumber), instead of
+      // a Map, which converts all numbers to doubles and loses precision for large integers.
+      JsonObject line = gson.fromJson(lineStr, JsonObject.class);
       AddDocumentRequest.Builder addDocumentRequestBuilder = AddDocumentRequest.newBuilder();
       addDocumentRequestBuilder.addAllIndexNames(indexNames);
-      for (String key : line.keySet()) {
-        AddDocumentRequest.MultiValuedField.Builder multiValuedFieldsBuilder =
-            AddDocumentRequest.MultiValuedField.newBuilder();
-        Object value = line.get(key);
-        if (value != null) {
-          updateMultiValuedFielduilder(multiValuedFieldsBuilder, value);
-          addDocumentRequestBuilder.putFields(key, multiValuedFieldsBuilder.build());
+      for (Map.Entry<String, JsonElement> entry : line.entrySet()) {
+        JsonElement value = entry.getValue();
+        if (value != null && !value.isJsonNull()) {
+          AddDocumentRequest.MultiValuedField.Builder multiValuedFieldsBuilder =
+              AddDocumentRequest.MultiValuedField.newBuilder();
+          addFieldValues(multiValuedFieldsBuilder, value);
+          addDocumentRequestBuilder.putFields(entry.getKey(), multiValuedFieldsBuilder.build());
         }
       }
       return addDocumentRequestBuilder.build();
