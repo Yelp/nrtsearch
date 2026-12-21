@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.query.multifunction;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 
 import com.google.type.LatLng;
@@ -1007,6 +1008,90 @@ public class MultiFunctionScoreQueryTest extends ServerTestCase {
                             .build())
                     .build());
     verifyResponseHits(response, List.of(2), List.of(0.33812057971954346));
+  }
+
+  @Test
+  public void testMultiFunction_minScore_explain() {
+    verifyExplainWithMinScore(
+        List.of(
+            MultiFunctionScoreQuery.FilterFunction.newBuilder().setWeight(3.0f).build(),
+            MultiFunctionScoreQuery.FilterFunction.newBuilder().setScript(DOUBLE_SCRIPT).build()),
+        0.1f,
+        false,
+        List.of(1, 2, 3, 4),
+        List.of(9.9, 13.2, 16.5, 19.8));
+  }
+
+  @Test
+  public void testMultiFunction_minScoreExcluded_explain() {
+    verifyExplainWithMinScore(
+        List.of(
+            MultiFunctionScoreQuery.FilterFunction.newBuilder().setWeight(3.0f).build(),
+            MultiFunctionScoreQuery.FilterFunction.newBuilder().setScript(DOUBLE_SCRIPT).build()),
+        13.2f,
+        true,
+        List.of(3, 4),
+        List.of(16.5, 19.8));
+  }
+
+  @Test
+  public void testSingleFilteredFunction_minScore_explain() {
+    verifyExplainWithMinScore(
+        List.of(
+            MultiFunctionScoreQuery.FilterFunction.newBuilder()
+                .setFilter(
+                    Query.newBuilder()
+                        .setMatchQuery(
+                            MatchQuery.newBuilder()
+                                .setField("text_field")
+                                .setQuery("term1")
+                                .build())
+                        .build())
+                .setScript(DOUBLE_SCRIPT)
+                .build()),
+        0.1f,
+        false,
+        List.of(1, 2, 3, 4),
+        List.of(1.0, 4.4, 1.0, 6.6));
+  }
+
+  private void verifyExplainWithMinScore(
+      List<MultiFunctionScoreQuery.FilterFunction> functions,
+      float minScore,
+      boolean minExcluded,
+      List<Integer> expectedIds,
+      List<Double> expectedScores) {
+    SearchResponse response =
+        getGrpcServer()
+            .getBlockingStub()
+            .search(
+                SearchRequest.newBuilder()
+                    .setIndexName(DEFAULT_TEST_INDEX)
+                    .setStartHit(0)
+                    .setTopHits(10)
+                    .addRetrieveFields("doc_id")
+                    .setExplain(true)
+                    .setQuery(
+                        Query.newBuilder()
+                            .setMultiFunctionScoreQuery(
+                                MultiFunctionScoreQuery.newBuilder()
+                                    .setQuery(Query.newBuilder().build())
+                                    .addAllFunctions(functions)
+                                    .setScoreMode(FunctionScoreMode.SCORE_MODE_MULTIPLY)
+                                    .setBoostMode(BoostMode.BOOST_MODE_REPLACE)
+                                    .setMinScore(minScore)
+                                    .setMinExcluded(minExcluded)
+                                    .build())
+                            .build())
+                    .build());
+    verifyResponseHits(response, expectedIds, expectedScores);
+    for (Hit hit : response.getHitsList()) {
+      String explain = hit.getExplain();
+      // Explanation.toString() starts with "<value> = <description>"
+      float explainValue = Float.parseFloat(explain.substring(0, explain.indexOf(" = ")).trim());
+      assertEquals(explain, hit.getScore(), explainValue, 0.00001);
+      assertFalse(explain, explain.contains("Score value is too low"));
+    }
   }
 
   private void multiFunctionAndVerify(

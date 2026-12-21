@@ -231,7 +231,13 @@ public class MultiFunctionScoreQuery extends Query {
         } else if (singleFunction && functionsExplanations.size() == 1) {
           factorExplanation = functionsExplanations.getFirst();
         } else {
-          MultiFunctionScorer scorer = (MultiFunctionScorer) scorer(context);
+          Scorer leafScorer = scorer(context);
+          // Unwrap min score filtering, so the doc is not skipped by the iterator. Min score
+          // exclusion is applied to the explanation below.
+          if (leafScorer instanceof MinScoreWrapper minScoreWrapper) {
+            leafScorer = minScoreWrapper.in;
+          }
+          MultiFunctionScorer scorer = (MultiFunctionScorer) leafScorer;
           int actualDoc = scorer.iterator().advance(doc);
           assert (actualDoc == doc);
           double score = scorer.computeFunctionScore(doc, expl.getValue().floatValue());
