@@ -23,7 +23,7 @@ group 'com.yelp.nrtsearch.plugins'
 version '0.0.1'
 
 ext {
-    nrtsearchVersion = "1.+"
+    nrtsearchVersion = "1.5.+"
 }
 
 // Force all io.grpc dependencies to the version declared in the version catalog.
