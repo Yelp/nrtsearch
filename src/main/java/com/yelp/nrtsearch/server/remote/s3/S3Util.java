@@ -37,6 +37,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3CrtAsyncClientBuilder;
+import software.amazon.awssdk.services.s3.crt.S3CrtRetryConfiguration;
 import software.amazon.awssdk.services.s3.internal.crt.S3CrtAsyncClient;
 import software.amazon.awssdk.services.s3.model.GetBucketLocationRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketLocationResponse;
@@ -608,6 +609,10 @@ public class S3Util {
     }
     if (crtConfig.getMaxNativeMemoryLimitInBytes() > 0) {
       builder.maxNativeMemoryLimitInBytes(crtConfig.getMaxNativeMemoryLimitInBytes());
+    }
+    int maxRetries = configuration.getMaxS3ClientRetries();
+    if (maxRetries > 0) {
+      builder.retryConfiguration(S3CrtRetryConfiguration.builder().numRetries(maxRetries).build());
     }
     if (globalBucketAccess) {
       builder.crossRegionAccessEnabled(true);

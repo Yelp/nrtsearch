@@ -108,15 +108,18 @@ public class StateCommandUtils {
       clientRegion = region;
     }
     System.out.printf("S3 region: %s%n", clientRegion);
-    RetryPolicy retryPolicy = RetryPolicy.builder(RetryMode.STANDARD).numRetries(maxRetry).build();
-    software.amazon.awssdk.core.client.config.ClientOverrideConfiguration overrideConfig =
-        software.amazon.awssdk.core.client.config.ClientOverrideConfiguration.builder()
-            .retryPolicy(retryPolicy)
-            .build();
     return S3Client.builder()
         .credentialsProvider(awsCredentialsProvider)
-        .overrideConfiguration(overrideConfig)
+        .overrideConfiguration(createRetryOverrideConfig(maxRetry))
         .region(Region.of(clientRegion))
+        .build();
+  }
+
+  private static software.amazon.awssdk.core.client.config.ClientOverrideConfiguration
+      createRetryOverrideConfig(int maxRetry) {
+    RetryPolicy retryPolicy = RetryPolicy.builder(RetryMode.STANDARD).numRetries(maxRetry).build();
+    return software.amazon.awssdk.core.client.config.ClientOverrideConfiguration.builder()
+        .retryPolicy(retryPolicy)
         .build();
   }
 
@@ -183,6 +186,7 @@ public class StateCommandUtils {
         S3AsyncClient.builder()
             .credentialsProvider(createCredentialsProvider(credsFile, credsProfile))
             .region(s3Client.serviceClientConfiguration().region())
+            .overrideConfiguration(createRetryOverrideConfig(maxRetry))
             .multipartEnabled(true);
     if (maxConcurrency > 0 || connectionAcquisitionTimeoutMs > 0) {
       NettyNioAsyncHttpClient.Builder nettyBuilder = NettyNioAsyncHttpClient.builder();

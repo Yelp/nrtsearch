@@ -186,6 +186,16 @@ public class StateCommandUtilsS3ClientTest {
       assertEquals(Region.US_WEST_2, bundle.s3Client().serviceClientConfiguration().region());
       assertEquals(Region.US_WEST_2, bundle.s3AsyncClient().serviceClientConfiguration().region());
       assertEquals(4, numRetries(bundle.s3Client()));
+      assertEquals(
+          4,
+          bundle
+              .s3AsyncClient()
+              .serviceClientConfiguration()
+              .overrideConfiguration()
+              .retryPolicy()
+              .get()
+              .numRetries()
+              .intValue());
       AwsCredentialsIdentity asyncCreds =
           bundle
               .s3AsyncClient()

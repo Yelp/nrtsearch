@@ -60,6 +60,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3ClientBuilder;
 import software.amazon.awssdk.services.s3.S3CrtAsyncClientBuilder;
+import software.amazon.awssdk.services.s3.crt.S3CrtRetryConfiguration;
 import software.amazon.awssdk.services.s3.internal.crt.S3CrtAsyncClient;
 import software.amazon.awssdk.services.s3.model.GetBucketLocationRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketLocationResponse;
@@ -637,6 +638,30 @@ public class S3UtilTest {
               .get()
               .numRetries()
               .intValue());
+    } finally {
+      closeBundle(bundle);
+    }
+  }
+
+  @Test
+  public void testBuildS3ClientBundle_crtRetries() {
+    String yaml =
+        "bucketName: test-bucket\n"
+            + "maxS3ClientRetries: 7\n"
+            + "remoteConfig:\n"
+            + "  s3:\n"
+            + "    asyncClientType: crt\n";
+    S3CrtAsyncClientBuilder crtBuilder = spy(S3CrtAsyncClient.builder());
+    S3Util.S3ClientBundle bundle;
+    try (MockedStatic<S3CrtAsyncClient> mockedCrt =
+        mockStatic(S3CrtAsyncClient.class, CALLS_REAL_METHODS)) {
+      mockedCrt.when(S3CrtAsyncClient::builder).thenReturn(crtBuilder);
+      bundle = buildBundle(yaml, "us-west-2");
+    }
+    try {
+      assertTrue(bundle.s3AsyncClient() instanceof S3CrtAsyncClient);
+      verify(crtBuilder)
+          .retryConfiguration(S3CrtRetryConfiguration.builder().numRetries(7).build());
     } finally {
       closeBundle(bundle);
     }
