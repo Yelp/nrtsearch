@@ -434,7 +434,8 @@ public class FilteredSSDVFacetCounts extends Facets {
       return -1;
     }
 
-    return counts[countIndex];
+    // counts is only initialized if a segment had hits with values for this field
+    return counts == null ? 0 : counts[countIndex];
   }
 
   @Override
