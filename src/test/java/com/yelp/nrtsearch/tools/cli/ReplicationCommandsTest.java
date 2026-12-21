@@ -18,11 +18,15 @@ package com.yelp.nrtsearch.tools.cli;
 import static com.yelp.nrtsearch.tools.cli.IndexCommandsTest.run;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import com.google.protobuf.util.JsonFormat;
 import com.yelp.nrtsearch.server.config.IndexStartConfig.IndexDataLocationType;
 import com.yelp.nrtsearch.server.grpc.Mode;
+import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
 import com.yelp.nrtsearch.server.grpc.Query;
+import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.TermQuery;
 import com.yelp.nrtsearch.server.grpc.TestServer;
@@ -31,12 +35,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import picocli.CommandLine;
 
 /** Tests for the CLI commands that need a primary and replica. */
 public class ReplicationCommandsTest {
@@ -182,5 +188,63 @@ public class ReplicationCommandsTest {
             "--serviceName=" + TestServer.SERVICE_NAME,
             "--numQueriesThreshold=100",
             "--uptimeMinutesThreshold=0"));
+  }
+
+  /** Records the clients a command creates, as Mockito spies, so tests can check they close. */
+  static class RecordingClientCommand extends NrtsearchClientCommand {
+    final List<NrtsearchClient> clients = new ArrayList<>();
+    final List<ReplicationServerClient> replicationClients = new ArrayList<>();
+
+    @Override
+    public NrtsearchClient getClient() {
+      NrtsearchClient client = spy(super.getClient());
+      clients.add(client);
+      return client;
+    }
+
+    @Override
+    public ReplicationServerClient getReplicationClient(String host, int port, boolean useTls) {
+      ReplicationServerClient client = spy(super.getReplicationClient(host, port, useTls));
+      replicationClients.add(client);
+      return client;
+    }
+  }
+
+  private static RecordingClientCommand runRecording(TestServer server, String... args) {
+    RecordingClientCommand command = new RecordingClientCommand();
+    List<String> fullArgs = new ArrayList<>(List.of("--port=" + server.getPort()));
+    fullArgs.addAll(List.of(args));
+    assertEquals(0, new CommandLine(command).execute(fullArgs.toArray(new String[0])));
+    return command;
+  }
+
+  @Test
+  public void testWriteNrtPointClosesClient() throws IOException {
+    TestServer primary = startPrimary();
+    RecordingClientCommand command =
+        runRecording(
+            primary, "writeNRT", "--indexName=" + INDEX, "--port=" + primary.getReplicationPort());
+
+    assertEquals(1, command.replicationClients.size());
+    verify(command.replicationClients.getFirst()).close();
+    // The command only needs the replication client
+    assertEquals(List.of(), command.clients);
+  }
+
+  @Test
+  public void testCurrentSearcherVersionClosesClient() throws IOException {
+    TestServer primary = startPrimary();
+    TestServer replica = startReplica(primary);
+    RecordingClientCommand command =
+        runRecording(
+            replica,
+            "currSearcherVer",
+            "--indexName=" + INDEX,
+            "--port=" + replica.getReplicationPort());
+
+    assertEquals(1, command.replicationClients.size());
+    verify(command.replicationClients.getFirst()).close();
+    // The command only needs the replication client
+    assertEquals(List.of(), command.clients);
   }
 }

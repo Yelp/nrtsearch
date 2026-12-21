@@ -17,14 +17,21 @@ package com.yelp.nrtsearch.tools.cli;
 
 import static com.yelp.nrtsearch.tools.cli.IndexCommandsTest.run;
 import static org.junit.Assert.assertEquals;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import com.yelp.nrtsearch.server.config.IndexStartConfig.IndexDataLocationType;
 import com.yelp.nrtsearch.server.grpc.Mode;
 import com.yelp.nrtsearch.server.grpc.StartIndexV2Request;
 import com.yelp.nrtsearch.server.grpc.TestServer;
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.After;
@@ -32,6 +39,7 @@ import org.junit.AfterClass;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
+import org.mockito.MockedStatic;
 
 public class AddDocumentsCommandTest {
   private static final String INDEX = "test_index";
@@ -217,5 +225,51 @@ public class AddDocumentsCommandTest {
 
     assertEquals(
         1, run(server, "addDocuments", "-i", "missing", "-t", "csv", "-f", file.toString()));
+  }
+
+  /**
+   * Run addDocuments, recording the readers it opens on the file as Mockito spies. The static mock
+   * only applies to this thread, which is the one picocli runs the command on.
+   */
+  private List<BufferedReader> runRecordingReaders(TestServer server, Path file, String fileType)
+      throws IOException {
+    List<BufferedReader> readers = new ArrayList<>();
+    try (MockedStatic<Files> files = mockStatic(Files.class, CALLS_REAL_METHODS)) {
+      files
+          .when(() -> Files.newBufferedReader(file))
+          .thenAnswer(
+              invocation -> {
+                BufferedReader reader = spy((BufferedReader) invocation.callRealMethod());
+                readers.add(reader);
+                return reader;
+              });
+      assertEquals(
+          0, run(server, "addDocuments", "-i", INDEX, "-t", fileType, "-f", file.toString()));
+    }
+    return readers;
+  }
+
+  @Test
+  public void testCsvClosesReader() throws IOException {
+    TestServer server = getServer(INDEX);
+    Path file = writeFile("docs.csv", "id,field1,field2\n1,3,5\n");
+
+    List<BufferedReader> readers = runRecordingReaders(server, file, "csv");
+    assertEquals(1, readers.size());
+    verify(readers.getFirst()).close();
+    server.refresh(INDEX);
+    server.verifySimpleDocIds(INDEX, 1);
+  }
+
+  @Test
+  public void testJsonClosesReader() throws IOException {
+    TestServer server = getServer(INDEX);
+    Path file = writeJsonDocs(3);
+
+    List<BufferedReader> readers = runRecordingReaders(server, file, "json");
+    assertEquals(1, readers.size());
+    verify(readers.getFirst()).close();
+    server.refresh(INDEX);
+    server.verifySimpleDocIds(INDEX, ids(3));
   }
 }

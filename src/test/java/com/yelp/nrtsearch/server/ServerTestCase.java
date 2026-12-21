@@ -135,11 +135,11 @@ public class ServerTestCase {
       throws Exception {
     Path filePath = Paths.get(ServerTestCase.class.getResource(resourceFile).toURI());
     int maxBufferLen = 10;
-    Stream<AddDocumentRequest> requestStream =
+    try (NrtsearchClientBuilder.AddJsonDocumentsClientBuilder builder =
         new NrtsearchClientBuilder.AddJsonDocumentsClientBuilder(
-                index, new Gson(), filePath, maxBufferLen)
-            .buildRequest();
-    addDocuments(requestStream);
+            index, new Gson(), filePath, maxBufferLen)) {
+      addDocuments(builder.buildRequest());
+    }
   }
 
   @AfterClass

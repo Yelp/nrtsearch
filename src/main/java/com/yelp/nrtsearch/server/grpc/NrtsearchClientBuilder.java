@@ -19,6 +19,7 @@ import com.google.gson.Gson;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
 import java.io.BufferedReader;
+import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -156,8 +157,9 @@ public interface NrtsearchClientBuilder<T> {
     }
   }
 
+  /** Reads the file a batch at a time. Close it to close the file. */
   class AddJsonDocumentsClientBuilder
-      implements NrtsearchClientBuilder<Stream<AddDocumentRequest>> {
+      implements NrtsearchClientBuilder<Stream<AddDocumentRequest>>, Closeable {
     private static final Logger logger =
         LoggerFactory.getLogger(AddJsonDocumentsClientBuilder.class.getName());
     private final List<String> indexNames;
@@ -237,6 +239,11 @@ public interface NrtsearchClientBuilder<T> {
 
     public boolean isFinished() {
       return finished;
+    }
+
+    @Override
+    public void close() throws IOException {
+      reader.close();
     }
   }
 

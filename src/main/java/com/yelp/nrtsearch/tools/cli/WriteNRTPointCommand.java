@@ -17,7 +17,6 @@ package com.yelp.nrtsearch.tools.cli;
 
 import static com.yelp.nrtsearch.tools.cli.NrtsearchClientCommand.logger;
 
-import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
 import com.yelp.nrtsearch.server.grpc.SearcherVersion;
 import java.util.concurrent.Callable;
@@ -69,15 +68,11 @@ public class WriteNRTPointCommand implements Callable<Integer> {
 
   @Override
   public Integer call() throws Exception {
-    NrtsearchClient client = baseCmd.getClient();
-    try {
-      ReplicationServerClient replicationServerClient =
-          baseCmd.getReplicationClient(getHostName(), getPort(), replicationTls);
+    try (ReplicationServerClient replicationServerClient =
+        baseCmd.getReplicationClient(getHostName(), getPort(), replicationTls)) {
       SearcherVersion searcherVersion = replicationServerClient.writeNRTPoint(getIndexName());
       logger.info("didRefresh: " + searcherVersion.getDidRefresh());
       logger.info("searcherVersion: " + searcherVersion.getVersion());
-    } finally {
-      client.shutdown();
     }
     return 0;
   }

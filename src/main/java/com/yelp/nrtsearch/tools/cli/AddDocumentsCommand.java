@@ -21,7 +21,6 @@ import com.google.gson.Gson;
 import com.yelp.nrtsearch.server.grpc.AddDocumentRequest;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClientBuilder;
-import java.io.Reader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -90,21 +89,24 @@ public class AddDocumentsCommand implements Callable<Integer> {
       Stream<AddDocumentRequest> addDocumentRequestStream;
       Path filePath = Paths.get(getFileName());
       if (fileType.equalsIgnoreCase("csv")) {
-        Reader reader = Files.newBufferedReader(filePath);
-        CSVParser csvParser =
+        // Closing the parser closes the reader
+        try (CSVParser csvParser =
             new CSVParser(
-                reader, CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build());
-        addDocumentRequestStream =
-            new NrtsearchClientBuilder.AddDocumentsClientBuilder(indexNames, csvParser)
-                .buildRequest(filePath);
-        client.addDocuments(addDocumentRequestStream);
-      } else if (fileType.equalsIgnoreCase("json")) {
-        NrtsearchClientBuilder.AddJsonDocumentsClientBuilder addJsonDocumentsClientBuilder =
-            new NrtsearchClientBuilder.AddJsonDocumentsClientBuilder(
-                indexNames, new Gson(), filePath, getMaxBufferLen());
-        while (!addJsonDocumentsClientBuilder.isFinished()) {
-          addDocumentRequestStream = addJsonDocumentsClientBuilder.buildRequest(filePath);
+                Files.newBufferedReader(filePath),
+                CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).build())) {
+          addDocumentRequestStream =
+              new NrtsearchClientBuilder.AddDocumentsClientBuilder(indexNames, csvParser)
+                  .buildRequest(filePath);
           client.addDocuments(addDocumentRequestStream);
+        }
+      } else if (fileType.equalsIgnoreCase("json")) {
+        try (NrtsearchClientBuilder.AddJsonDocumentsClientBuilder addJsonDocumentsClientBuilder =
+            new NrtsearchClientBuilder.AddJsonDocumentsClientBuilder(
+                indexNames, new Gson(), filePath, getMaxBufferLen())) {
+          while (!addJsonDocumentsClientBuilder.isFinished()) {
+            addDocumentRequestStream = addJsonDocumentsClientBuilder.buildRequest(filePath);
+            client.addDocuments(addDocumentRequestStream);
+          }
         }
       } else {
         throw new RuntimeException(String.format("%s is not a valid fileType", fileType));
