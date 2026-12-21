@@ -122,6 +122,7 @@ import com.yelp.nrtsearch.server.search.multiretriever.blender.BlenderCreator;
 import com.yelp.nrtsearch.server.security.CredentialSource;
 import com.yelp.nrtsearch.server.security.CredentialSource.Port;
 import com.yelp.nrtsearch.server.security.FileCredentialSource;
+import com.yelp.nrtsearch.server.security.PostQuantumTls;
 import com.yelp.nrtsearch.server.similarity.SimilarityCreator;
 import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.tools.cli.VersionProvider;
@@ -439,6 +440,7 @@ public class NrtsearchServer {
 
   /** Main launches the server from the command line. */
   public static void main(String[] args) {
+    PostQuantumTls.preferByDefault();
     System.exit(new CommandLine(new NrtsearchServerCommand()).execute(args));
   }
 

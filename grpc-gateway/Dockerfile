@@ -2,7 +2,6 @@ FROM debian:12
 
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y wget unzip htop \
-    golang-go \
     git \
     gnupg2 software-properties-common
 
@@ -31,6 +30,15 @@ WORKDIR  $BASEPATH
 
 ENV JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF8
 RUN ./gradlew clean installDist
+
+# Debian's golang-go is Go 1.19. Go 1.24+ uses hybrid post-quantum key exchange (X25519MLKEM768)
+# by default, for both the gateway's HTTPS listener and its TLS connection to the server.
+ENV GO_VERSION=1.26.12
+ENV GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+RUN wget https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz -O /go.tar.gz && \
+    echo "${GO_SHA256}  /go.tar.gz" | sha256sum -c - && \
+    tar -C /usr/local -xzf /go.tar.gz && \
+    rm -f /go.tar.gz
 
 RUN mkdir /go
 ENV GOPATH /go
