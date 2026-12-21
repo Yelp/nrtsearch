@@ -25,6 +25,8 @@ The field type is used to store date and time values.
     - **strict_date_optional_time**: Date with optional time in pattern of "yyyy-MM-dd['T'HH:mm:ss[.SSS]]"
     - A `DateTimeFormatter <https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/format/DateTimeFormatter.html>`_ pattern string
 
+  Values without an offset or time zone are interpreted as UTC. If a pattern string includes an offset or time zone (for example ``XXX``, ``Z`` or ``VV``), the parsed offset or zone is used to convert the value to an instant, so ``2020-01-01T00:00:00+05:00`` with pattern ``yyyy-MM-dd'T'HH:mm:ssXXX`` is indexed as ``2019-12-31T19:00:00Z``. The same parsing applies to range and term query values. **strict_date_optional_time** does not accept an offset.
+
 Example
 -------
 .. code-block:: json

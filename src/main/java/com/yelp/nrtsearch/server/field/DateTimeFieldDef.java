@@ -33,6 +33,8 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalQueries;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.lucene.document.*;
@@ -223,9 +225,23 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
     if (dateTimeFormat.equals(EPOCH_MILLIS)) {
       return Long.parseLong(dateString);
     }
-    return LocalDateTime.parse(dateString, dateTimeFormatter)
-        .toInstant(ZoneOffset.UTC)
-        .toEpochMilli();
+    return parseDateTimeMillis(dateString);
+  }
+
+  /**
+   * Parse a date time string with this field's formatter. If the parsed value contains an offset or
+   * time zone, it is used to compute the instant. Otherwise, the value is interpreted as UTC.
+   */
+  private long parseDateTimeMillis(String dateString) {
+    // Resolve within the parse call, so resolution failures are reported as DateTimeParseException
+    return dateTimeFormatter.parse(dateString, DateTimeFieldDef::toInstant).toEpochMilli();
+  }
+
+  private static Instant toInstant(TemporalAccessor parsed) {
+    if (parsed.query(TemporalQueries.zone()) != null) {
+      return Instant.from(parsed);
+    }
+    return LocalDateTime.from(parsed).toInstant(ZoneOffset.UTC);
   }
 
   private void ensureUpperIsMoreThanLower(RangeQuery rangeQuery, long lower, long upper) {
@@ -338,9 +354,7 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
 
   private long getTimeFromDateTimeString(String dateString) {
     try {
-      return LocalDateTime.parse(dateString, dateTimeFormatter)
-          .toInstant(ZoneOffset.UTC)
-          .toEpochMilli();
+      return parseDateTimeMillis(dateString);
     } catch (DateTimeParseException e) {
       throw new IllegalArgumentException(
           String.format(

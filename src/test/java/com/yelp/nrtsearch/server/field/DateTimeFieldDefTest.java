@@ -62,6 +62,7 @@ import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.IndexableField;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.search.IndexOrDocValuesQuery;
+import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.SortField;
 import org.apache.lucene.search.SortedNumericSelector;
 import org.apache.lucene.search.SortedNumericSortField;
@@ -1362,5 +1363,130 @@ public class DateTimeFieldDefTest extends ServerTestCase {
         List.of("2000", "1000"),
         LoadedDocValues.SortedDateTimes.class,
         List.of(Instant.ofEpochMilli(1000), Instant.ofEpochMilli(2000)));
+  }
+
+  private static final String OFFSET_FORMAT = "yyyy-MM-dd'T'HH:mm:ssXXX";
+  // 2020-01-01T00:00:00+05:00
+  private static final long OFFSET_EXPECTED_MILLIS =
+      Instant.parse("2019-12-31T19:00:00Z").toEpochMilli();
+
+  private static long indexedValue(DateTimeFieldDef fieldDef, String value) {
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of(value), List.of());
+    return document.getFields("test_field")[0].numericValue().longValue();
+  }
+
+  @Test
+  public void testParseDocumentField_offsetFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(OFFSET_FORMAT);
+    assertEquals(OFFSET_EXPECTED_MILLIS, indexedValue(fieldDef, "2020-01-01T00:00:00+05:00"));
+    assertEquals(
+        Instant.parse("2020-01-01T03:30:00Z").toEpochMilli(),
+        indexedValue(fieldDef, "2020-01-01T00:00:00-03:30"));
+    assertEquals(
+        Instant.parse("2020-01-01T00:00:00Z").toEpochMilli(),
+        indexedValue(fieldDef, "2020-01-01T00:00:00Z"));
+  }
+
+  @Test
+  public void testParseDocumentField_rfc822OffsetFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd HH:mm:ss Z");
+    assertEquals(OFFSET_EXPECTED_MILLIS, indexedValue(fieldDef, "2020-01-01 00:00:00 +0500"));
+  }
+
+  @Test
+  public void testParseDocumentField_zoneIdFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd HH:mm:ss VV");
+    // America/New_York is UTC-5 in January
+    assertEquals(
+        Instant.parse("2020-01-01T05:00:00Z").toEpochMilli(),
+        indexedValue(fieldDef, "2020-01-01 00:00:00 America/New_York"));
+    // and UTC-4 in July
+    assertEquals(
+        Instant.parse("2020-07-01T04:00:00Z").toEpochMilli(),
+        indexedValue(fieldDef, "2020-07-01 00:00:00 America/New_York"));
+  }
+
+  @Test
+  public void testParseDocumentField_noOffsetDefaultsToUtc() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd HH:mm:ss");
+    assertEquals(
+        Instant.parse("2020-01-01T00:00:00Z").toEpochMilli(),
+        indexedValue(fieldDef, "2020-01-01 00:00:00"));
+    DateTimeFieldDef strictFieldDef = searchAndDocValuesField(STRICT_DATE_OPTIONAL_TIME);
+    assertEquals(
+        Instant.parse("2020-01-01T00:00:00Z").toEpochMilli(),
+        indexedValue(strictFieldDef, "2020-01-01T00:00:00"));
+    assertEquals(
+        Instant.parse("2020-01-01T00:00:00Z").toEpochMilli(),
+        indexedValue(strictFieldDef, "2020-01-01"));
+  }
+
+  @Test
+  public void testParseDocumentField_strictDateOptionalTimeRejectsOffset() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(STRICT_DATE_OPTIONAL_TIME);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> indexedValue(fieldDef, "2020-01-01T00:00:00+05:00"));
+    assertEquals(
+        "test_field could not parse 2020-01-01T00:00:00+05:00 as date_time with format "
+            + STRICT_DATE_OPTIONAL_TIME,
+        e.getMessage());
+  }
+
+  @Test
+  public void testTermQuery_offsetFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(OFFSET_FORMAT);
+    assertEquals(
+        fieldDef.getTermQueryFromLongValue(OFFSET_EXPECTED_MILLIS),
+        fieldDef.getTermQueryFromTextValue("2020-01-01T00:00:00+05:00"));
+    assertEquals(
+        fieldDef.getTermInSetQueryFromLongValues(List.of(OFFSET_EXPECTED_MILLIS)),
+        fieldDef.getTermInSetQueryFromTextValues(List.of("2020-01-01T00:00:00+05:00")));
+  }
+
+  @Test
+  public void testRangeQuery_offsetFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(OFFSET_FORMAT);
+    assertEquals(
+        expectedRangeQuery(OFFSET_EXPECTED_MILLIS, OFFSET_EXPECTED_MILLIS + 3600000L),
+        fieldDef.getRangeQuery(
+            RangeQuery.newBuilder()
+                .setField("test_field")
+                .setLower("2020-01-01T00:00:00+05:00")
+                .setUpper("2019-12-31T20:00:00Z")
+                .build()));
+  }
+
+  @Test
+  public void testRangeQuery_offsetDocMatchesUtcRange() throws IOException {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(OFFSET_FORMAT);
+    try (ByteBuffersDirectory directory = new ByteBuffersDirectory();
+        IndexWriter writer = new IndexWriter(directory, new IndexWriterConfig())) {
+      Document document = new Document();
+      fieldDef.parseDocumentField(document, List.of("2020-01-01T00:00:00+05:00"), List.of());
+      writer.addDocument(document);
+      writer.commit();
+      try (DirectoryReader reader = DirectoryReader.open(directory)) {
+        IndexSearcher searcher = new IndexSearcher(reader);
+        org.apache.lucene.search.Query covering =
+            fieldDef.getRangeQuery(
+                RangeQuery.newBuilder()
+                    .setField("test_field")
+                    .setLower("2019-12-31T18:30:00Z")
+                    .setUpper("2019-12-31T19:30:00Z")
+                    .build());
+        assertEquals(1, searcher.count(covering));
+        org.apache.lucene.search.Query utcMidnight =
+            fieldDef.getRangeQuery(
+                RangeQuery.newBuilder()
+                    .setField("test_field")
+                    .setLower("2019-12-31T23:30:00Z")
+                    .setUpper("2020-01-01T00:30:00Z")
+                    .build());
+        assertEquals(0, searcher.count(utcMidnight));
+      }
+    }
   }
 }
