@@ -39,7 +39,8 @@ public class BackupWarmingQueriesCommand implements Callable<Integer> {
 
   @CommandLine.Option(
       names = {"-s", "--serviceName"},
-      description = "Name of the service which is to be backed up")
+      description =
+          "Optional; name of the service which is to be backed up. Defaults to the server's configured service name")
   private String serviceName;
 
   public String getServiceName() {

@@ -428,13 +428,16 @@ public class NrtsearchClient implements Closeable {
 
   public void backupWarmingQueries(
       String index, String service, int numQueriesThreshold, int uptimeMinutesThreshold) {
-    blockingStub.backupWarmingQueries(
+    BackupWarmingQueriesRequest.Builder builder =
         BackupWarmingQueriesRequest.newBuilder()
             .setIndex(index)
-            .setServiceName(service)
             .setNumQueriesThreshold(numQueriesThreshold)
-            .setUptimeMinutesThreshold(uptimeMinutesThreshold)
-            .build());
+            .setUptimeMinutesThreshold(uptimeMinutesThreshold);
+    // When no service is given, the server uses its own configured service name
+    if (service != null) {
+      builder.setServiceName(service);
+    }
+    blockingStub.backupWarmingQueries(builder.build());
   }
 
   public void status() throws InterruptedException {

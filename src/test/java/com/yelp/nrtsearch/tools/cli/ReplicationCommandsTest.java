@@ -152,19 +152,36 @@ public class ReplicationCommandsTest {
             "--serviceName=" + TestServer.SERVICE_NAME,
             "--numQueriesThreshold=0",
             "--uptimeMinutesThreshold=0"));
+    assertEquals(
+        List.of(JsonFormat.printer().omittingInsignificantWhitespace().print(request)),
+        downloadWarmingQueries(primary, replica));
+  }
 
+  @Test
+  public void testBackupWarmingQueriesWithoutServiceName() throws IOException {
+    TestServer primary = startPrimary();
+    TestServer replica = startReplica(primary);
+    SearchRequest request = termSearchRequest();
+    replica.getClient().getBlockingStub().search(request);
+
+    // With no --serviceName, the server backs up to its own configured service name
+    assertEquals(0, run(replica, "backupWarmingQueries", "--index=" + INDEX));
+    assertEquals(
+        List.of(JsonFormat.printer().omittingInsignificantWhitespace().print(request)),
+        downloadWarmingQueries(primary, replica));
+  }
+
+  private static List<String> downloadWarmingQueries(TestServer primary, TestServer replica)
+      throws IOException {
     InputStream queriesStream =
         replica
             .getRemoteBackend()
             .downloadWarmingQueries(
                 TestServer.SERVICE_NAME, primary.getGlobalState().getDataResourceForIndex(INDEX));
-    List<String> lines;
     try (BufferedReader reader =
         new BufferedReader(new InputStreamReader(queriesStream, StandardCharsets.UTF_8))) {
-      lines = reader.lines().toList();
+      return reader.lines().toList();
     }
-    assertEquals(
-        List.of(JsonFormat.printer().omittingInsignificantWhitespace().print(request)), lines);
   }
 
   @Test
