@@ -142,8 +142,10 @@ public class ListResourceVersions implements Callable<Integer> {
         .contents()
         .forEach(
             object -> {
-              String suffix = object.key().split(prefix)[1];
-              printVersion(suffix);
+              String suffix = StateCommandUtils.getKeySuffix(object.key(), prefix);
+              if (suffix != null) {
+                printVersion(suffix);
+              }
             });
     return 0;
   }

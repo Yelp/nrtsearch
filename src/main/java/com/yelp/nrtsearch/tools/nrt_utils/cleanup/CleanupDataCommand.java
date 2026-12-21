@@ -409,7 +409,10 @@ public class CleanupDataCommand implements Callable<Integer> {
       result = s3Client.listObjectsV2(reqBuilder.build());
 
       for (S3Object s3Object : result.contents()) {
-        String objFileName = s3Object.key().split(keyPrefix)[1];
+        String objFileName = StateCommandUtils.getKeySuffix(s3Object.key(), keyPrefix);
+        if (objFileName == null) {
+          continue;
+        }
         long versionTimestampMs = s3Object.lastModified().toEpochMilli();
         if (deletionDecider.shouldDelete(objFileName, versionTimestampMs)) {
           System.out.println(

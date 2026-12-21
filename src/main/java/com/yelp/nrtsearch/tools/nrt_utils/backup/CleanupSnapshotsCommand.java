@@ -255,7 +255,10 @@ public class CleanupSnapshotsCommand implements Callable<Integer> {
       result = s3Client.listObjectsV2(reqBuilder.build());
 
       for (S3Object s3Object : result.contents()) {
-        String snapshotSuffix = s3Object.key().split(metadataPrefix)[1];
+        String snapshotSuffix = StateCommandUtils.getKeySuffix(s3Object.key(), metadataPrefix);
+        if (snapshotSuffix == null) {
+          continue;
+        }
         if (TimeStringUtils.isTimeStringMs(snapshotSuffix)) {
           long timestampMs = TimeStringUtils.parseTimeStringMs(snapshotSuffix).toEpochMilli();
           snapshotTimestamps.add(new TimestampAndTimeString(timestampMs, snapshotSuffix));

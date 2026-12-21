@@ -238,4 +238,47 @@ public class ListIncrementalSnapshotsCommandTest {
   public void testMetadataKeyPrefix() {
     assertEquals("root/metadata/", ListIncrementalSnapshotsCommand.getMetadataKeyPrefix("root/"));
   }
+
+  @Test
+  public void testServiceNameWithRegexCharacters() {
+    String serviceName = "a+b";
+    String root = serviceName + "/snapshots/";
+    putSnapshot(root, "index_a-1", 0);
+
+    assertEquals(0, runCommand("--serviceName", serviceName, "--bucketName", TEST_BUCKET));
+    assertEquals(
+        List.of(
+            "Listing snapshots for prefix: " + root + "metadata/", expectedLine("index_a-1", 0)),
+        outputLines());
+  }
+
+  @Test
+  public void testMetadataPrefixRepeatedInKey() {
+    putObject("m/metadata/idx-m/metadata/x");
+
+    assertEquals(0, runCommand("--snapshotRoot", "m/", "--bucketName", TEST_BUCKET));
+    assertEquals(
+        List.of("Listing snapshots for prefix: m/metadata/", "idx-m/metadata/x"), outputLines());
+  }
+
+  @Test
+  public void testFolderMarkerKeySkipped() {
+    String root = SERVICE_NAME + "/snapshots/";
+    String prefix = root + "metadata/";
+    S3Client mockS3 = mock(S3Client.class);
+    when(mockS3.listObjectsV2(any(ListObjectsV2Request.class)))
+        .thenReturn(
+            ListObjectsV2Response.builder()
+                .contents(
+                    S3Object.builder().key(prefix).build(),
+                    S3Object.builder().key(prefix + "index_a-1/" + timeString(0)).build())
+                .isTruncated(false)
+                .build());
+
+    ListIncrementalSnapshotsCommand.listSnapshots(mockS3, TEST_BUCKET, root, prefix);
+
+    assertEquals(
+        List.of("Listing snapshots for prefix: " + prefix, expectedLine("index_a-1", 0)),
+        outputLines());
+  }
 }

@@ -110,7 +110,10 @@ public class ListSnapshotsCommand implements Callable<Integer> {
       result = s3Client.listObjectsV2(reqBuilder.build());
 
       for (S3Object s3Object : result.contents()) {
-        String snapshotSuffix = s3Object.key().split(metadataPrefix)[1];
+        String snapshotSuffix = StateCommandUtils.getKeySuffix(s3Object.key(), metadataPrefix);
+        if (snapshotSuffix == null) {
+          continue;
+        }
         String timestampStr = getTimestampStr(snapshotSuffix);
         String outputSuffix = timestampStr == null ? "" : " (" + timestampStr + ")";
         System.out.println(snapshotSuffix + outputSuffix);

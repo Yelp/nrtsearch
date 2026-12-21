@@ -363,4 +363,20 @@ public class StateCommandUtils {
       default -> throw new IllegalArgumentException("Invalid index resource type: " + resourceType);
     };
   }
+
+  /**
+   * Get the part of an S3 object key that follows a listing prefix. The prefix is matched
+   * literally, not as a regular expression.
+   *
+   * @param key object key
+   * @param prefix key prefix used for the listing
+   * @return key suffix, or null if the key does not start with the prefix or is equal to it (such
+   *     as a folder marker object)
+   */
+  public static String getKeySuffix(String key, String prefix) {
+    if (!key.startsWith(prefix) || key.length() == prefix.length()) {
+      return null;
+    }
+    return key.substring(prefix.length());
+  }
 }

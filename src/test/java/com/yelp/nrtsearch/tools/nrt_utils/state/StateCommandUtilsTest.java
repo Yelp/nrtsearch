@@ -391,4 +391,14 @@ public class StateCommandUtilsTest {
       assertEquals("Invalid index resource type: INVALID", e.getMessage());
     }
   }
+
+  @Test
+  public void testGetKeySuffix() {
+    assertEquals("index-1/file", StateCommandUtils.getKeySuffix("a+b/index-1/file", "a+b/"));
+    assertEquals(
+        "idx-m/metadata/x",
+        StateCommandUtils.getKeySuffix("m/metadata/idx-m/metadata/x", "m/metadata/"));
+    assertNull(StateCommandUtils.getKeySuffix("m/metadata/", "m/metadata/"));
+    assertNull(StateCommandUtils.getKeySuffix("other/key", "m/metadata/"));
+  }
 }

@@ -18,6 +18,7 @@ package com.yelp.nrtsearch.tools.nrt_utils.legacy.incremental;
 import com.google.common.annotations.VisibleForTesting;
 import com.yelp.nrtsearch.tools.nrt_utils.legacy.LegacyVersionManager;
 import com.yelp.nrtsearch.tools.nrt_utils.legacy.state.LegacyStateCommandUtils;
+import com.yelp.nrtsearch.tools.nrt_utils.state.StateCommandUtils;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -276,7 +277,10 @@ public class DeleteIncrementalSnapshotsCommand implements Callable<Integer> {
       result = s3Client.listObjectsV2(reqBuilder.build());
 
       for (S3Object s3Object : result.contents()) {
-        String snapshotSuffix = s3Object.key().split(metadataPrefix)[1];
+        String snapshotSuffix = StateCommandUtils.getKeySuffix(s3Object.key(), metadataPrefix);
+        if (snapshotSuffix == null) {
+          continue;
+        }
         snapshotTimestamps.add(Long.parseLong(snapshotSuffix));
       }
       continuationToken = result.nextContinuationToken();
