@@ -51,4 +51,17 @@ public class NrtsearchClientBuilderTest {
     assertEquals("second again", secondDoc.getFieldsMap().get("vendor_name").getValue(1));
     assertEquals("7", secondDoc.getFieldsMap().get("count").getValue(0));
   }
+
+  @Test
+  public void testInvalidMaxBufferLen() {
+    Path filePath = Paths.get("src", "test", "resources", "addDocs.txt");
+    for (int maxBufferLen : new int[] {0, -1}) {
+      Assertions.assertThatThrownBy(
+              () ->
+                  new NrtsearchClientBuilder.AddJsonDocumentsClientBuilder(
+                      "test_index", new Gson(), filePath, maxBufferLen))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("maxBufferLen must be at least 1, got: " + maxBufferLen);
+    }
+  }
 }

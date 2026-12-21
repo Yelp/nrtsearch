@@ -174,6 +174,9 @@ public interface NrtsearchClientBuilder<T> {
 
     public AddJsonDocumentsClientBuilder(
         List<String> indexNames, Gson gson, Path filePath, int maxBufferLen) throws IOException {
+      if (maxBufferLen < 1) {
+        throw new IllegalArgumentException("maxBufferLen must be at least 1, got: " + maxBufferLen);
+      }
       this.indexNames = indexNames;
       this.gson = gson;
       this.filePath = filePath;

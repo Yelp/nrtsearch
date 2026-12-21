@@ -38,6 +38,8 @@ public class AddDocumentsCommand implements Callable<Integer> {
 
   @CommandLine.ParentCommand private NrtsearchClientCommand baseCmd;
 
+  @CommandLine.Spec private CommandLine.Model.CommandSpec spec;
+
   @CommandLine.Option(
       names = {"-f", "--fileName"},
       description =
@@ -75,14 +77,18 @@ public class AddDocumentsCommand implements Callable<Integer> {
       description =
           "Num Docs to batch up as one stream sent to the server (default: ${DEFAULT-VALUE})",
       defaultValue = "100")
-  private String maxBufferLen;
+  private int maxBufferLen;
 
   public int getMaxBufferLen() {
-    return Integer.parseInt(maxBufferLen);
+    return maxBufferLen;
   }
 
   @Override
   public Integer call() throws Exception {
+    if (maxBufferLen < 1) {
+      throw new CommandLine.ParameterException(
+          spec.commandLine(), "--maxBufferLen must be at least 1, got: " + maxBufferLen);
+    }
     NrtsearchClient client = baseCmd.getClient();
     try {
       String fileType = getFileType();

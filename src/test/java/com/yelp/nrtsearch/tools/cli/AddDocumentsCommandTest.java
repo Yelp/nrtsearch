@@ -192,6 +192,44 @@ public class AddDocumentsCommandTest {
     server.verifySimpleDocIds("other_index", ids(4));
   }
 
+  // A buffer length below 1 used to loop forever sending empty streams, so these tests have a
+  // timeout to keep a regression from hanging the build.
+  @Test(timeout = 60_000)
+  public void testJsonZeroBufferLenRejected() throws IOException {
+    TestServer server = getServer(INDEX);
+    Path file = writeJsonDocs(2);
+
+    assertEquals(
+        2,
+        run(server, "addDocuments", "-i", INDEX, "-t", "json", "-l", "0", "-f", file.toString()));
+    server.refresh(INDEX);
+    server.verifySimpleDocs(INDEX, 0);
+  }
+
+  @Test(timeout = 60_000)
+  public void testJsonNegativeBufferLenRejected() throws IOException {
+    TestServer server = getServer(INDEX);
+    Path file = writeJsonDocs(2);
+
+    assertEquals(
+        2,
+        run(server, "addDocuments", "-i", INDEX, "-t", "json", "-l", "-1", "-f", file.toString()));
+    server.refresh(INDEX);
+    server.verifySimpleDocs(INDEX, 0);
+  }
+
+  @Test(timeout = 60_000)
+  public void testNonNumericBufferLenRejected() throws IOException {
+    TestServer server = getServer(INDEX);
+    Path file = writeJsonDocs(2);
+
+    assertEquals(
+        2,
+        run(server, "addDocuments", "-i", INDEX, "-t", "json", "-l", "ten", "-f", file.toString()));
+    server.refresh(INDEX);
+    server.verifySimpleDocs(INDEX, 0);
+  }
+
   @Test
   public void testInvalidFileType() throws IOException {
     TestServer server = getServer(INDEX);
