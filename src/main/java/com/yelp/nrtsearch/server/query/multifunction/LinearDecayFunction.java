@@ -34,4 +34,20 @@ public class LinearDecayFunction implements DecayFunction {
         (float) computeScore(distance, offset, scale),
         "max(0.0, (" + scale + " - max(0.0, " + distance + " - " + offset + ")) / " + scale + ")");
   }
+
+  /** Stateless, so all instances of this decay type are equal. */
+  @Override
+  public boolean equals(Object obj) {
+    return obj != null && obj.getClass() == getClass();
+  }
+
+  @Override
+  public int hashCode() {
+    return getClass().hashCode();
+  }
+
+  @Override
+  public String toString() {
+    return "LinearDecayFunction";
+  }
 }
