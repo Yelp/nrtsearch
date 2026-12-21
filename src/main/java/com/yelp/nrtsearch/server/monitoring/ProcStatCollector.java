@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.server.monitoring;
 
+import com.google.common.annotations.VisibleForTesting;
 import io.prometheus.metrics.core.metrics.Gauge;
 import io.prometheus.metrics.model.registry.MultiCollector;
 import io.prometheus.metrics.model.snapshots.MetricSnapshot;
@@ -60,8 +61,12 @@ public class ProcStatCollector implements MultiCollector {
   private boolean collectStat;
 
   public ProcStatCollector() {
-    long pid = ProcessHandle.current().pid();
-    statFile = new File(String.format(STAT_PATH_FORMAT, pid));
+    this(new File(String.format(STAT_PATH_FORMAT, ProcessHandle.current().pid())));
+  }
+
+  @VisibleForTesting
+  ProcStatCollector(File statFile) {
+    this.statFile = statFile;
     collectStat = statFile.exists();
   }
 
