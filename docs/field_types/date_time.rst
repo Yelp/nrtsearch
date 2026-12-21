@@ -25,6 +25,8 @@ The field type is used to store date and time values.
     - **strict_date_optional_time**: Date with optional time in pattern of "yyyy-MM-dd['T'HH:mm:ss[.SSS]]"
     - A `DateTimeFormatter <https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/time/format/DateTimeFormatter.html>`_ pattern string
 
+  Values are interpreted as UTC. If a pattern string contains a date but no time (for example ``yyyy-MM-dd``), the time defaults to midnight.
+
 Example
 -------
 .. code-block:: json

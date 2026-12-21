@@ -62,6 +62,7 @@ import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.IndexableField;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.search.IndexOrDocValuesQuery;
+import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.SortField;
 import org.apache.lucene.search.SortedNumericSelector;
 import org.apache.lucene.search.SortedNumericSortField;
@@ -1362,5 +1363,95 @@ public class DateTimeFieldDefTest extends ServerTestCase {
         List.of("2000", "1000"),
         LoadedDocValues.SortedDateTimes.class,
         List.of(Instant.ofEpochMilli(1000), Instant.ofEpochMilli(2000)));
+  }
+
+  private static long indexedValue(DateTimeFieldDef fieldDef, String value) {
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of(value), List.of());
+    return document.getFields("test_field")[0].numericValue().longValue();
+  }
+
+  @Test
+  public void testParseDocumentField_dateOnlyFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd");
+    assertEquals(
+        Instant.parse("2020-01-01T00:00:00Z").toEpochMilli(), indexedValue(fieldDef, "2020-01-01"));
+    DateTimeFieldDef slashFieldDef = searchAndDocValuesField("MM/dd/yyyy");
+    assertEquals(
+        Instant.parse("2020-03-15T00:00:00Z").toEpochMilli(),
+        indexedValue(slashFieldDef, "03/15/2020"));
+  }
+
+  @Test
+  public void testParseDocumentField_dateOnlyFormatInvalidValue() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd");
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> indexedValue(fieldDef, "2020-13-01"));
+    assertEquals(
+        "test_field could not parse 2020-13-01 as date_time with format yyyy-MM-dd",
+        e.getMessage());
+  }
+
+  @Test
+  public void testParseDocumentField_twelveHourClockFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd hh:mm a");
+    assertEquals(
+        Instant.parse("2020-01-01T15:30:00Z").toEpochMilli(),
+        indexedValue(fieldDef, "2020-01-01 03:30 PM"));
+  }
+
+  @Test
+  public void testTermQuery_dateOnlyFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd");
+    long expected = Instant.parse("2020-01-01T00:00:00Z").toEpochMilli();
+    assertEquals(
+        fieldDef.getTermQueryFromLongValue(expected),
+        fieldDef.getTermQueryFromTextValue("2020-01-01"));
+  }
+
+  @Test
+  public void testRangeQuery_dateOnlyFormat() throws IOException {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd");
+    assertEquals(
+        expectedRangeQuery(
+            Instant.parse("2020-01-01T00:00:00Z").toEpochMilli(),
+            Instant.parse("2020-01-31T00:00:00Z").toEpochMilli()),
+        fieldDef.getRangeQuery(
+            RangeQuery.newBuilder()
+                .setField("test_field")
+                .setLower("2020-01-01")
+                .setUpper("2020-01-31")
+                .build()));
+
+    try (ByteBuffersDirectory directory = new ByteBuffersDirectory();
+        IndexWriter writer = new IndexWriter(directory, new IndexWriterConfig())) {
+      for (String value : List.of("2019-12-31", "2020-01-15", "2020-02-01")) {
+        Document document = new Document();
+        fieldDef.parseDocumentField(document, List.of(value), List.of());
+        writer.addDocument(document);
+      }
+      writer.commit();
+      try (DirectoryReader reader = DirectoryReader.open(directory)) {
+        IndexSearcher searcher = new IndexSearcher(reader);
+        assertEquals(
+            1,
+            searcher.count(
+                fieldDef.getRangeQuery(
+                    RangeQuery.newBuilder()
+                        .setField("test_field")
+                        .setLower("2020-01-01")
+                        .setUpper("2020-01-31")
+                        .build())));
+        assertEquals(
+            3,
+            searcher.count(
+                fieldDef.getRangeQuery(
+                    RangeQuery.newBuilder()
+                        .setField("test_field")
+                        .setLower("2019-12-31")
+                        .setUpper("2020-02-01")
+                        .build())));
+      }
+    }
   }
 }

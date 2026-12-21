@@ -25,6 +25,7 @@ import com.yelp.nrtsearch.server.grpc.*;
 import com.yelp.nrtsearch.server.grpc.Field;
 import java.io.IOException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.chrono.IsoChronology;
@@ -33,6 +34,8 @@ import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
 import java.time.temporal.ChronoField;
+import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalQueries;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.lucene.document.*;
@@ -223,9 +226,30 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
     if (dateTimeFormat.equals(EPOCH_MILLIS)) {
       return Long.parseLong(dateString);
     }
-    return LocalDateTime.parse(dateString, dateTimeFormatter)
+    return parseDateTimeMillis(dateString);
+  }
+
+  /**
+   * Parse a date time string with this field's formatter, interpreting it as UTC. If the format
+   * contains a date but no time, the time defaults to midnight.
+   */
+  private long parseDateTimeMillis(String dateString) {
+    // Resolve within the parse call, so resolution failures are reported as DateTimeParseException
+    return dateTimeFormatter
+        .parse(dateString, DateTimeFieldDef::toLocalDateTime)
         .toInstant(ZoneOffset.UTC)
         .toEpochMilli();
+  }
+
+  private static LocalDateTime toLocalDateTime(TemporalAccessor parsed) {
+    LocalDate date = parsed.query(TemporalQueries.localDate());
+    if (date != null && parsed.query(TemporalQueries.localTime()) == null) {
+      // Default to midnight. This is done here instead of with parseDefaulting on the formatter,
+      // since defaulting HOUR_OF_DAY would conflict with patterns that use other hour fields,
+      // such as 'hh a'.
+      return date.atStartOfDay();
+    }
+    return LocalDateTime.from(parsed);
   }
 
   private void ensureUpperIsMoreThanLower(RangeQuery rangeQuery, long lower, long upper) {
@@ -338,9 +362,7 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
 
   private long getTimeFromDateTimeString(String dateString) {
     try {
-      return LocalDateTime.parse(dateString, dateTimeFormatter)
-          .toInstant(ZoneOffset.UTC)
-          .toEpochMilli();
+      return parseDateTimeMillis(dateString);
     } catch (DateTimeParseException e) {
       throw new IllegalArgumentException(
           String.format(
