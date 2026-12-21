@@ -80,6 +80,15 @@ Certificates and keys
 
 On Kubernetes, mount Secrets with ``defaultMode: 0400``, or ``0440`` with ``fsGroup``. For cert-manager, set ``spec.privateKey.encoding: PKCS8`` on the Certificate, since cert-manager writes PKCS#1 by default.
 
+Post-quantum key exchange
+-------------------------
+
+The server and CLI prefer hybrid post-quantum key exchange (``X25519MLKEM768``) on every TLS port, so traffic recorded today can't be decrypted later by a quantum computer. Peers without it fall back to ``x25519``, ``secp256r1`` or ``secp384r1``. The REST gateway gets the same from its Go TLS library.
+
+- The groups come from the ``jdk.tls.namedGroups`` system property. To override them, set it yourself, for example ``JAVA_OPTS=-Djdk.tls.namedGroups=x25519,secp256r1``.
+- Java applications using ``NrtsearchClient`` need to set it themselves, before building any TLS channel: ``-Djdk.tls.namedGroups=X25519MLKEM768,x25519,secp256r1,secp384r1``. This needs grpc's bundled native TLS (``grpc-netty-shaded``). Clients on ``grpc-okhttp`` use the JDK's own TLS, which has no hybrid groups yet, so they keep using ``x25519``.
+- Certificates are unchanged. Post-quantum signatures matter only once a quantum computer can forge them in real time, and most CAs can't issue them yet.
+
 Replication
 -----------
 

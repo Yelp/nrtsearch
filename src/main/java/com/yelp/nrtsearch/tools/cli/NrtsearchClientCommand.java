@@ -20,6 +20,7 @@ import com.yelp.nrtsearch.server.grpc.ApiKeyCredentials;
 import com.yelp.nrtsearch.server.grpc.ClientTlsCredentials;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
 import com.yelp.nrtsearch.server.grpc.ReplicationServerClient;
+import com.yelp.nrtsearch.server.security.PostQuantumTls;
 import io.grpc.ChannelCredentials;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -184,6 +185,7 @@ public class NrtsearchClientCommand implements Runnable {
   }
 
   public static void main(String[] args) {
+    PostQuantumTls.preferByDefault();
     System.exit(new CommandLine(new NrtsearchClientCommand()).execute(args));
   }
 

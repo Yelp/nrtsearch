@@ -2,7 +2,6 @@ FROM debian:12
 
 RUN apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y wget unzip htop \
-    golang-go \
     git \
     gnupg2 software-properties-common
 
@@ -31,6 +30,11 @@ WORKDIR  $BASEPATH
 
 ENV JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF8
 RUN ./gradlew clean installDist
+
+# Debian's golang-go is Go 1.19. Go 1.24+ uses hybrid post-quantum key exchange (X25519MLKEM768)
+# by default, for both the gateway's HTTPS listener and its TLS connection to the server.
+# The golang image is multi-arch, so Docker picks the build's architecture.
+COPY --from=golang:1.26.12-bookworm /usr/local/go /usr/local/go
 
 RUN mkdir /go
 ENV GOPATH /go
