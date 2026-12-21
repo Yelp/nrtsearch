@@ -243,7 +243,11 @@ tasks.withType(Test).configureEach {
 //e.g. to include perfTests: ./gradlew test -PincludePerfTests=true
 //e.g. default is to exclude perfTests: ./gradlew test
 test {
-    if (!project.hasProperty('includePerfTests')) {
+    if (project.hasProperty('longRunningTestsOnly')) {
+        // Prefer the longRunningTest task. Kept because PR CI runs the workflow from main
+        // (gradle_main.yml uses gradle.yml@main), which still passes this property.
+        include longRunningTestClasses
+    } else if (!project.hasProperty('includePerfTests')) {
         exclude '**/YelpReviewsTest.class'
         exclude '**/MergeBehaviorTests.class'
         exclude '**/TlsBenchmark.class'
