@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.tools.nrt_utils.backup;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.yelp.nrtsearch.server.utils.TimeStringUtils;
 import com.yelp.nrtsearch.tools.nrt_utils.state.StateCommandUtils;
 import java.time.format.DateTimeParseException;
@@ -77,10 +78,19 @@ public class ListSnapshotsCommand implements Callable<Integer> {
       defaultValue = "20")
   private int maxRetry;
 
+  private S3Client s3Client;
+
+  @VisibleForTesting
+  void setS3Client(S3Client s3Client) {
+    this.s3Client = s3Client;
+  }
+
   @Override
   public Integer call() throws Exception {
-    S3Client s3Client =
-        StateCommandUtils.createS3Client(bucketName, region, credsFile, credsProfile, maxRetry);
+    if (s3Client == null) {
+      s3Client =
+          StateCommandUtils.createS3Client(bucketName, region, credsFile, credsProfile, maxRetry);
+    }
 
     String resolvedSnapshotRoot = BackupCommandUtils.getSnapshotRoot(snapshotRoot, serviceName);
     String listKeyPrefix = getIndexMetadataKeyPrefix(resolvedSnapshotRoot);
