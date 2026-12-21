@@ -18,23 +18,30 @@ package com.yelp.nrtsearch.server.field;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
 
 import com.yelp.nrtsearch.server.ServerTestCase;
+import com.yelp.nrtsearch.server.doc.LoadedDocValues;
 import com.yelp.nrtsearch.server.grpc.AddDocumentRequest;
 import com.yelp.nrtsearch.server.grpc.AddDocumentRequest.MultiValuedField;
+import com.yelp.nrtsearch.server.grpc.Analyzer;
+import com.yelp.nrtsearch.server.grpc.FacetType;
 import com.yelp.nrtsearch.server.grpc.Field;
 import com.yelp.nrtsearch.server.grpc.FieldDefRequest;
 import com.yelp.nrtsearch.server.grpc.Query;
 import com.yelp.nrtsearch.server.grpc.RangeQuery;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.SearchResponse;
+import com.yelp.nrtsearch.server.grpc.Selector;
+import com.yelp.nrtsearch.server.grpc.SortType;
 import com.yelp.nrtsearch.server.grpc.TermInSetQuery;
 import com.yelp.nrtsearch.server.grpc.TermQuery;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,6 +51,21 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.apache.lucene.document.Document;
+import org.apache.lucene.document.LongPoint;
+import org.apache.lucene.document.NumericDocValuesField;
+import org.apache.lucene.document.SortedNumericDocValuesField;
+import org.apache.lucene.facet.FacetField;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexWriter;
+import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.IndexableField;
+import org.apache.lucene.index.LeafReaderContext;
+import org.apache.lucene.search.IndexOrDocValuesQuery;
+import org.apache.lucene.search.SortField;
+import org.apache.lucene.search.SortedNumericSelector;
+import org.apache.lucene.search.SortedNumericSortField;
+import org.apache.lucene.store.ByteBuffersDirectory;
 import org.junit.Test;
 
 public class DateTimeFieldDefTest extends ServerTestCase {
@@ -948,5 +970,397 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     assertEquals("field", updatedFieldDef.getName());
     assertTrue(fieldDef.hasDocValues());
     assertFalse(updatedFieldDef.hasDocValues());
+  }
+
+  private static final String EPOCH_MILLIS = "epoch_millis";
+  private static final String STRICT_DATE_OPTIONAL_TIME = "strict_date_optional_time";
+
+  private Field.Builder fieldBuilder(String format) {
+    return Field.newBuilder().setName("test_field").setDateTimeFormat(format);
+  }
+
+  @Test
+  public void testGetType() {
+    assertEquals("DATE_TIME", createFieldDef(fieldBuilder(EPOCH_MILLIS).build()).getType());
+  }
+
+  @Test
+  public void testAnalyzerNotAllowed() {
+    Analyzer analyzer = Analyzer.newBuilder().setPredefined("standard").build();
+    for (Field field :
+        List.of(
+            fieldBuilder(EPOCH_MILLIS).setAnalyzer(analyzer).build(),
+            fieldBuilder(EPOCH_MILLIS).setIndexAnalyzer(analyzer).build(),
+            fieldBuilder(EPOCH_MILLIS).setSearchAnalyzer(analyzer).build())) {
+      IllegalArgumentException e =
+          assertThrows(IllegalArgumentException.class, () -> createFieldDef(field));
+      assertEquals("no analyzer allowed on datetime field", e.getMessage());
+    }
+  }
+
+  @Test
+  public void testInvalidDateTimeFormatPattern() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> createFieldDef(fieldBuilder("yyyy-MM-dd'T").build()));
+    assertEquals("dateTimeFormat could not parse pattern", e.getMessage());
+    assertTrue(e.getCause() instanceof IllegalArgumentException);
+  }
+
+  @Test
+  public void testFacetType_noFacets() {
+    DateTimeFieldDef fieldDef = createFieldDef(fieldBuilder(EPOCH_MILLIS).build());
+    assertEquals(IndexableFieldDef.FacetValueType.NO_FACETS, fieldDef.getFacetValueType());
+  }
+
+  @Test
+  public void testFacetType_flat() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setFacet(FacetType.FLAT).build());
+    assertEquals(IndexableFieldDef.FacetValueType.FLAT, fieldDef.getFacetValueType());
+
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of("1000"), List.of());
+    assertFacetField(document, "1000");
+  }
+
+  @Test
+  public void testFacetType_hierarchy() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setFacet(FacetType.HIERARCHY).build());
+    assertEquals(IndexableFieldDef.FacetValueType.HIERARCHY, fieldDef.getFacetValueType());
+
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of("2000"), List.of());
+    assertFacetField(document, "2000");
+  }
+
+  @Test
+  public void testFacetType_hierarchyStored() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createFieldDef(
+                    fieldBuilder(EPOCH_MILLIS)
+                        .setFacet(FacetType.HIERARCHY)
+                        .setStore(true)
+                        .build()));
+    assertEquals("facet=hierarchy fields cannot have store=true", e.getMessage());
+  }
+
+  @Test
+  public void testFacetType_numericRange() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(
+            fieldBuilder(EPOCH_MILLIS).setFacet(FacetType.NUMERIC_RANGE).setSearch(true).build());
+    assertEquals(IndexableFieldDef.FacetValueType.NUMERIC_RANGE, fieldDef.getFacetValueType());
+
+    // numeric range facets are computed from the indexed values, no facet field is added
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of("3000"), List.of());
+    for (IndexableField field : document.getFields()) {
+      assertFalse(field instanceof FacetField);
+    }
+  }
+
+  @Test
+  public void testFacetType_numericRangeNotSearchable() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createFieldDef(
+                    fieldBuilder(EPOCH_MILLIS)
+                        .setFacet(FacetType.NUMERIC_RANGE)
+                        .setSearch(false)
+                        .build()));
+    assertEquals("facet=numericRange fields must have search=true", e.getMessage());
+  }
+
+  @Test
+  public void testFacetType_sortedSetDocValues() {
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createFieldDef(
+                    fieldBuilder(EPOCH_MILLIS).setFacet(FacetType.SORTED_SET_DOC_VALUES).build()));
+    assertEquals("facet=SORTED_SET_DOC_VALUES can work only for TEXT fields", e.getMessage());
+  }
+
+  private void assertFacetField(Document document, String expectedValue) {
+    List<FacetField> facetFields =
+        document.getFields().stream()
+            .filter(f -> f instanceof FacetField)
+            .map(f -> (FacetField) f)
+            .collect(Collectors.toList());
+    assertEquals(1, facetFields.size());
+    assertEquals("test_field", facetFields.get(0).dim);
+    assertEquals(List.of(expectedValue), Arrays.asList(facetFields.get(0).path));
+  }
+
+  @Test
+  public void testParseDocumentField_singleValued() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(
+            fieldBuilder(STRICT_DATE_OPTIONAL_TIME)
+                .setSearch(true)
+                .setStore(true)
+                .setStoreDocValues(true)
+                .build());
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of("2021-01-27T10:06:40"), List.of());
+    long expected = 1611742000000L;
+
+    IndexableField[] fields = document.getFields("test_field");
+    assertEquals(3, fields.length);
+    assertTrue(fields[0] instanceof NumericDocValuesField);
+    assertEquals(expected, fields[0].numericValue().longValue());
+    assertTrue(fields[1] instanceof LongPoint);
+    assertEquals(expected, fields[1].numericValue().longValue());
+    assertTrue(fields[2] instanceof FieldWithData);
+    assertEquals(expected, fields[2].storedValue().getLongValue());
+  }
+
+  @Test
+  public void testParseDocumentField_multiValued() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(
+            fieldBuilder(EPOCH_MILLIS).setMultiValued(true).setStoreDocValues(true).build());
+    Document document = new Document();
+    fieldDef.parseDocumentField(document, List.of("1000", "2000"), List.of());
+
+    IndexableField[] fields = document.getFields("test_field");
+    assertEquals(2, fields.length);
+    assertTrue(fields[0] instanceof SortedNumericDocValuesField);
+    assertEquals(1000L, fields[0].numericValue().longValue());
+    assertTrue(fields[1] instanceof SortedNumericDocValuesField);
+    assertEquals(2000L, fields[1].numericValue().longValue());
+  }
+
+  @Test
+  public void testParseDocumentField_multipleValuesInSingleValuedField() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setStoreDocValues(true).build());
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> fieldDef.parseDocumentField(new Document(), List.of("1000", "2000"), List.of()));
+    assertEquals(
+        "Cannot index multiple values into single value field: test_field", e.getMessage());
+  }
+
+  @Test
+  public void testGetSortField_singleValued() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setStoreDocValues(true).build());
+    SortField sortField =
+        fieldDef.getSortField(SortType.newBuilder().setFieldName("test_field").build());
+    assertEquals(SortField.class, sortField.getClass());
+    assertEquals("test_field", sortField.getField());
+    assertEquals(SortField.Type.LONG, sortField.getType());
+    assertFalse(sortField.getReverse());
+    assertEquals(Long.MIN_VALUE, sortField.getMissingValue());
+  }
+
+  @Test
+  public void testGetSortField_missingLast() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setStoreDocValues(true).build());
+    SortField sortField =
+        fieldDef.getSortField(
+            SortType.newBuilder().setFieldName("test_field").setMissingLast(true).build());
+    assertEquals(Long.MAX_VALUE, sortField.getMissingValue());
+  }
+
+  @Test
+  public void testGetSortField_multiValued() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(
+            fieldBuilder(EPOCH_MILLIS).setMultiValued(true).setStoreDocValues(true).build());
+    SortField sortField =
+        fieldDef.getSortField(
+            SortType.newBuilder()
+                .setFieldName("test_field")
+                .setSelector(Selector.MAX)
+                .setReverse(true)
+                .setMissingLast(true)
+                .build());
+    assertTrue(sortField instanceof SortedNumericSortField);
+    SortedNumericSortField sortedNumericSortField = (SortedNumericSortField) sortField;
+    assertEquals("test_field", sortedNumericSortField.getField());
+    assertEquals(SortField.Type.LONG, sortedNumericSortField.getNumericType());
+    assertEquals(SortedNumericSelector.Type.MAX, sortedNumericSortField.getSelector());
+    assertTrue(sortedNumericSortField.getReverse());
+    assertEquals(Long.MAX_VALUE, sortedNumericSortField.getMissingValue());
+  }
+
+  @Test
+  public void testGetSortField_multiValuedInvalidSelector() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(
+            fieldBuilder(EPOCH_MILLIS).setMultiValued(true).setStoreDocValues(true).build());
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                fieldDef.getSortField(
+                    SortType.newBuilder()
+                        .setFieldName("test_field")
+                        .setSelector(Selector.MIDDLE_MIN)
+                        .build()));
+    assertEquals(
+        "selector must be min or max for multi-valued numeric sort fields", e.getMessage());
+  }
+
+  @Test
+  public void testGetSortField_noDocValues() {
+    DateTimeFieldDef fieldDef = createFieldDef(fieldBuilder(EPOCH_MILLIS).setSearch(true).build());
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> fieldDef.getSortField(SortType.newBuilder().setFieldName("test_field").build()));
+    assertEquals("Sort field requires field to have doc values: test_field", e.getMessage());
+  }
+
+  @Test
+  public void testParseLastValue() {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setStoreDocValues(true).build());
+    assertEquals(1611742000000L, fieldDef.parseLastValue("1611742000000"));
+  }
+
+  @Test
+  public void testGetDocValues_noDocValues() {
+    DateTimeFieldDef fieldDef = createFieldDef(fieldBuilder(EPOCH_MILLIS).setSearch(true).build());
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> fieldDef.getDocValues(mock(LeafReaderContext.class)));
+    assertEquals("Unsupported doc value type NONE for field test_field", e.getMessage());
+  }
+
+  private DateTimeFieldDef searchAndDocValuesField(String format) {
+    return createFieldDef(fieldBuilder(format).setSearch(true).setStoreDocValues(true).build());
+  }
+
+  private static org.apache.lucene.search.Query expectedRangeQuery(long lower, long upper) {
+    return new IndexOrDocValuesQuery(
+        LongPoint.newRangeQuery("test_field", lower, upper),
+        SortedNumericDocValuesField.newSlowRangeQuery("test_field", lower, upper));
+  }
+
+  @Test
+  public void testRangeQuery_epochMillis() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(EPOCH_MILLIS);
+    assertEquals(
+        expectedRangeQuery(1000L, 2000L),
+        fieldDef.getRangeQuery(
+            RangeQuery.newBuilder()
+                .setField("test_field")
+                .setLower("1000")
+                .setUpper("2000")
+                .build()));
+  }
+
+  @Test
+  public void testRangeQuery_exclusiveBounds() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(STRICT_DATE_OPTIONAL_TIME);
+    long lower = 1609459200000L; // 2021-01-01T00:00:00Z
+    long upper = 1609545600000L; // 2021-01-02T00:00:00Z
+    assertEquals(
+        expectedRangeQuery(lower + 1, upper - 1),
+        fieldDef.getRangeQuery(
+            RangeQuery.newBuilder()
+                .setField("test_field")
+                .setLower("2021-01-01")
+                .setUpper("2021-01-02T00:00:00")
+                .setLowerExclusive(true)
+                .setUpperExclusive(true)
+                .build()));
+  }
+
+  @Test
+  public void testRangeQuery_customFormat() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField("yyyy-MM-dd HH:mm:ss");
+    assertEquals(
+        expectedRangeQuery(1609459200000L, 1609459201000L),
+        fieldDef.getRangeQuery(
+            RangeQuery.newBuilder()
+                .setField("test_field")
+                .setLower("2021-01-01 00:00:00")
+                .setUpper("2021-01-01 00:00:01")
+                .build()));
+  }
+
+  @Test
+  public void testRangeQuery_lowerGreaterThanUpper() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(EPOCH_MILLIS);
+    RangeQuery rangeQuery =
+        RangeQuery.newBuilder().setField("test_field").setLower("2000").setUpper("1000").build();
+    IllegalArgumentException e =
+        assertThrows(IllegalArgumentException.class, () -> fieldDef.getRangeQuery(rangeQuery));
+    assertTrue(
+        e.getMessage().startsWith("Lower value is higher than upper value for RangeQuery: "));
+  }
+
+  @Test
+  public void testRangeQuery_equalBoundsBothExclusive() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(EPOCH_MILLIS);
+    RangeQuery rangeQuery =
+        RangeQuery.newBuilder()
+            .setField("test_field")
+            .setLower("1000")
+            .setUpper("1000")
+            .setLowerExclusive(true)
+            .setUpperExclusive(true)
+            .build();
+    assertThrows(IllegalArgumentException.class, () -> fieldDef.getRangeQuery(rangeQuery));
+  }
+
+  private void assertDocValues(
+      DateTimeFieldDef fieldDef,
+      List<String> values,
+      Class<?> expectedClass,
+      List<Instant> expectedValues)
+      throws IOException {
+    try (ByteBuffersDirectory directory = new ByteBuffersDirectory();
+        IndexWriter writer = new IndexWriter(directory, new IndexWriterConfig())) {
+      Document document = new Document();
+      fieldDef.parseDocumentField(document, values, List.of());
+      writer.addDocument(document);
+      writer.commit();
+      try (DirectoryReader reader = DirectoryReader.open(directory)) {
+        LoadedDocValues<Instant> docValues = fieldDef.getDocValues(reader.leaves().get(0));
+        assertEquals(expectedClass, docValues.getClass());
+        docValues.setDocId(0);
+        assertEquals(expectedValues, new ArrayList<>(docValues));
+      }
+    }
+  }
+
+  @Test
+  public void testGetDocValues_singleValued() throws IOException {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(fieldBuilder(EPOCH_MILLIS).setStoreDocValues(true).build());
+    assertDocValues(
+        fieldDef,
+        List.of("1611742000000"),
+        LoadedDocValues.SingleDateTime.class,
+        List.of(Instant.ofEpochMilli(1611742000000L)));
+  }
+
+  @Test
+  public void testGetDocValues_multiValued() throws IOException {
+    DateTimeFieldDef fieldDef =
+        createFieldDef(
+            fieldBuilder(EPOCH_MILLIS).setMultiValued(true).setStoreDocValues(true).build());
+    assertDocValues(
+        fieldDef,
+        List.of("2000", "1000"),
+        LoadedDocValues.SortedDateTimes.class,
+        List.of(Instant.ofEpochMilli(1000), Instant.ofEpochMilli(2000)));
   }
 }
