@@ -326,6 +326,8 @@ public class MatchPhrasePrefixQuery extends Query {
     }
     MatchPhrasePrefixQuery other = (MatchPhrasePrefixQuery) o;
     return this.slop == other.slop
+        && this.maxExpansions == other.maxExpansions
+        && this.field.equals(other.field)
         && termArraysEquals(this.termArrays, other.termArrays)
         && this.positions.equals(other.positions);
   }
@@ -333,7 +335,13 @@ public class MatchPhrasePrefixQuery extends Query {
   /** Returns a hash code value for this object. */
   @Override
   public int hashCode() {
-    return classHash() ^ slop ^ termArraysHashCode() ^ positions.hashCode();
+    int h = classHash();
+    h = 31 * h + field.hashCode();
+    h = 31 * h + slop;
+    h = 31 * h + maxExpansions;
+    h = 31 * h + termArraysHashCode();
+    h = 31 * h + positions.hashCode();
+    return h;
   }
 
   // Breakout calculation of the termArrays hashcode
