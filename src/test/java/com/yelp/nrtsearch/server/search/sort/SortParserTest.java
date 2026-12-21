@@ -203,6 +203,33 @@ public class SortParserTest {
   }
 
   @Test
+  public void testParseLastHitInfo_tooManyValues() {
+    LastHitInfo lastHitInfo =
+        LastHitInfo.newBuilder().addLastFieldValues("1").addLastFieldValues("2.5").build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> SortParser.parseLastHitInfo(lastHitInfo, querySortField("docid"), queryFields));
+    assertEquals(
+        "searchAfter lastFieldValues count (2) must match the number of sort fields (1)",
+        e.getMessage());
+  }
+
+  @Test
+  public void testParseLastHitInfo_tooFewValues() {
+    LastHitInfo lastHitInfo = LastHitInfo.newBuilder().addLastFieldValues("7").build();
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                SortParser.parseLastHitInfo(
+                    lastHitInfo, querySortField("docid", "score"), queryFields));
+    assertEquals(
+        "searchAfter lastFieldValues count (1) must match the number of sort fields (2)",
+        e.getMessage());
+  }
+
+  @Test
   public void testGetAllSortedValues() {
     SortContext sortContext =
         new SortContext(querySortField("date", "double", "atom", "docid", "score"), queryFields);

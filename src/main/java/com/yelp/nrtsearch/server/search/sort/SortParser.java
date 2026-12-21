@@ -131,6 +131,13 @@ public class SortParser {
 
   public static FieldDoc parseLastHitInfo(
       LastHitInfo lastHitInfo, QuerySortField querySortField, Map<String, FieldDef> queryFields) {
+    int sortFieldsCount = querySortField.getFields().getSortedFieldsCount();
+    if (lastHitInfo.getLastFieldValuesCount() != sortFieldsCount) {
+      throw new IllegalArgumentException(
+          String.format(
+              "searchAfter lastFieldValues count (%d) must match the number of sort fields (%d)",
+              lastHitInfo.getLastFieldValuesCount(), sortFieldsCount));
+    }
     Object[] values = new Object[lastHitInfo.getLastFieldValuesCount()];
     for (int i = 0; i < values.length; i++) {
       SortType sortType = querySortField.getFields().getSortedFields(i);
