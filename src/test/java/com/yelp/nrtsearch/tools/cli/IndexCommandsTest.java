@@ -476,9 +476,8 @@ public class IndexCommandsTest {
         1, run(server, "forceMerge", "--indexName=missing", "--maxNumSegments=1", "--doWait"));
   }
 
-  @Test
-  public void testForceMergeDeletes() throws IOException {
-    TestServer server = getServerWithStartedIndex();
+  /** Index docs 1..9 in three segments, then delete doc 2. */
+  private static void addThreeSegmentsWithDelete(TestServer server) throws IOException {
     addThreeSegments(server);
     server
         .getClient()
@@ -495,6 +494,12 @@ public class IndexCommandsTest {
                 .build());
     server.refresh(INDEX);
     assertEquals(1, readerStats(server).deletedDocs());
+  }
+
+  @Test
+  public void testForceMergeDeletes() throws IOException {
+    TestServer server = getServerWithStartedIndex();
+    addThreeSegmentsWithDelete(server);
 
     try (LogCapture logs = new LogCapture(ForceMergeDeletesCommand.class)) {
       assertEquals(0, run(server, "forceMergeDeletes", "--indexName=" + INDEX, "--doWait"));
@@ -505,5 +510,90 @@ public class IndexCommandsTest {
     server.refresh(INDEX);
     assertEquals(0, readerStats(server).deletedDocs());
     server.verifySimpleDocIds(INDEX, 1, 3, 4, 5, 6, 7, 8, 9);
+  }
+
+  private String forceMergeStatus(String... doWaitArgs) throws IOException {
+    TestServer server = getServerWithStartedIndex();
+    addThreeSegments(server);
+    List<String> args =
+        new ArrayList<>(List.of("forceMerge", "--indexName=" + INDEX, "--maxNumSegments=1"));
+    args.addAll(List.of(doWaitArgs));
+    try (LogCapture logs = new LogCapture(ForceMergeCommand.class)) {
+      assertEquals(0, run(server, args.toArray(new String[0])));
+      return logs.getMessageStartingWith("Force merge response: ")
+          .substring("Force merge response: ".length());
+    }
+  }
+
+  @Test
+  public void testForceMergeDoWaitFlag() throws IOException {
+    assertEquals("FORCE_MERGE_COMPLETED", forceMergeStatus("-d"));
+  }
+
+  @Test
+  public void testForceMergeDoWaitFlagBeforeOtherOptions() throws IOException {
+    TestServer server = getServerWithStartedIndex();
+    addThreeSegments(server);
+    try (LogCapture logs = new LogCapture(ForceMergeCommand.class)) {
+      assertEquals(
+          0, run(server, "forceMerge", "-d", "--indexName=" + INDEX, "--maxNumSegments=1"));
+      assertEquals(
+          "Force merge response: FORCE_MERGE_COMPLETED",
+          logs.getMessageStartingWith("Force merge response: "));
+    }
+  }
+
+  @Test
+  public void testForceMergeDoWaitTrue() throws IOException {
+    assertEquals("FORCE_MERGE_COMPLETED", forceMergeStatus("-d", "true"));
+  }
+
+  @Test
+  public void testForceMergeDoWaitFalse() throws IOException {
+    assertEquals("FORCE_MERGE_SUBMITTED", forceMergeStatus("-d", "false"));
+  }
+
+  @Test
+  public void testForceMergeDoWaitFalseLongOption() throws IOException {
+    assertEquals("FORCE_MERGE_SUBMITTED", forceMergeStatus("--doWait=false"));
+  }
+
+  @Test
+  public void testForceMergeDoWaitRequired() throws IOException {
+    TestServer server = getTestServer();
+    assertEquals(2, run(server, "forceMerge", "--indexName=" + INDEX, "--maxNumSegments=1"));
+  }
+
+  private String forceMergeDeletesStatus(String... doWaitArgs) throws IOException {
+    TestServer server = getServerWithStartedIndex();
+    addThreeSegmentsWithDelete(server);
+    List<String> args = new ArrayList<>(List.of("forceMergeDeletes", "--indexName=" + INDEX));
+    args.addAll(List.of(doWaitArgs));
+    try (LogCapture logs = new LogCapture(ForceMergeDeletesCommand.class)) {
+      assertEquals(0, run(server, args.toArray(new String[0])));
+      return logs.getMessageStartingWith("Force merge deletes response: ")
+          .substring("Force merge deletes response: ".length());
+    }
+  }
+
+  @Test
+  public void testForceMergeDeletesDoWaitTrue() throws IOException {
+    assertEquals("FORCE_MERGE_DELETES_COMPLETED", forceMergeDeletesStatus("-d", "true"));
+  }
+
+  @Test
+  public void testForceMergeDeletesDoWaitFalse() throws IOException {
+    assertEquals("FORCE_MERGE_DELETES_SUBMITTED", forceMergeDeletesStatus("-d", "false"));
+  }
+
+  @Test
+  public void testForceMergeDeletesDoWaitFalseLongOption() throws IOException {
+    assertEquals("FORCE_MERGE_DELETES_SUBMITTED", forceMergeDeletesStatus("--doWait=false"));
+  }
+
+  @Test
+  public void testForceMergeDeletesDoWaitRequired() throws IOException {
+    TestServer server = getTestServer();
+    assertEquals(2, run(server, "forceMergeDeletes", "--indexName=" + INDEX));
   }
 }

@@ -45,7 +45,9 @@ public class ForceMergeDeletesCommand implements Callable<Integer> {
   @CommandLine.Option(
       names = {"-d", "--doWait"},
       description =
-          "If true, waits until the force merge is completed before returning a response. Otherwise starts force merging in async and returns a response.",
+          "If true, waits until the force merge is completed before returning a response. Otherwise starts force merging in async and returns a response. A bare -d means true.",
+      arity = "0..1",
+      paramLabel = "<true|false>",
       required = true)
   private boolean doWait;
 
