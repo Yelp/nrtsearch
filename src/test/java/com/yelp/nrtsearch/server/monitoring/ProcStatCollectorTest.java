@@ -118,4 +118,36 @@ public class ProcStatCollectorTest {
     Files.delete(statFile.toPath());
     assertEquals(0, collector.collect().size());
   }
+
+  @Test
+  public void testShortReadAfterValidReadReportsNothing() throws IOException {
+    File statFile = writeStatFile(statLine(1, 2, 3, 4));
+    ProcStatCollector collector = new ProcStatCollector(statFile);
+    assertEquals(expected(1, 2, 3, 4), values(collector.collect()));
+
+    Files.writeString(statFile.toPath(), "12345 (java) S 1 12345\n");
+    assertEquals(0, collector.collect().size());
+  }
+
+  @Test
+  public void testEmptyReadAfterValidReadReportsNothing() throws IOException {
+    File statFile = writeStatFile(statLine(1, 2, 3, 4));
+    ProcStatCollector collector = new ProcStatCollector(statFile);
+    assertEquals(expected(1, 2, 3, 4), values(collector.collect()));
+
+    Files.writeString(statFile.toPath(), "");
+    assertEquals(0, collector.collect().size());
+  }
+
+  @Test
+  public void testInstancesDoNotShareValues() throws IOException {
+    ProcStatCollector first =
+        new ProcStatCollector(writeStatFile(statLine(1001, 2002, 3003, 4004)));
+    assertEquals(expected(1001, 2002, 3003, 4004), values(first.collect()));
+
+    File otherFile = new File(folder.getRoot(), "other_stat");
+    Files.writeString(otherFile.toPath(), "12345 (java) S 1 12345\n");
+    ProcStatCollector second = new ProcStatCollector(otherFile);
+    assertEquals(0, second.collect().size());
+  }
 }

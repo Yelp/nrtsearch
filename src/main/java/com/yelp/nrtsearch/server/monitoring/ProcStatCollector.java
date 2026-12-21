@@ -36,22 +36,23 @@ public class ProcStatCollector implements MultiCollector {
   private static final int CHILD_MINOR_FAULT_INDEX = 10;
   private static final int MAJOR_FAULT_INDEX = 11;
   private static final int CHILD_MAJOR_FAULT_INDEX = 12;
-  private static final Gauge minorFaults =
+  // Gauges are per instance and are not registered, they only hold values for snapshots
+  private final Gauge minorFaults =
       Gauge.builder()
           .name("nrt_stat_minor_faults")
           .help("Total number of minor page faults.")
           .build();
-  private static final Gauge childMinorFaults =
+  private final Gauge childMinorFaults =
       Gauge.builder()
           .name("nrt_stat_child_minor_faults")
           .help("Total number of minor page faults by waited-for children.")
           .build();
-  private static final Gauge majorFaults =
+  private final Gauge majorFaults =
       Gauge.builder()
           .name("nrt_stat_major_faults")
           .help("Total number of major page faults.")
           .build();
-  private static final Gauge childMajorFaults =
+  private final Gauge childMajorFaults =
       Gauge.builder()
           .name("nrt_stat_child_major_faults")
           .help("Total number of major page faults by waited-for children.")
@@ -85,14 +86,25 @@ public class ProcStatCollector implements MultiCollector {
       }
 
       try {
+        boolean parsed = false;
         for (String line : lines) {
           String[] components = line.split("\\s+");
           if (components.length > CHILD_MAJOR_FAULT_INDEX) {
-            minorFaults.set(Double.parseDouble(components[MINOR_FAULT_INDEX]));
-            childMinorFaults.set(Double.parseDouble(components[CHILD_MINOR_FAULT_INDEX]));
-            majorFaults.set(Double.parseDouble(components[MAJOR_FAULT_INDEX]));
-            childMajorFaults.set(Double.parseDouble(components[CHILD_MAJOR_FAULT_INDEX]));
+            // parse all values before setting any, so a bad field does not leave partial updates
+            double minor = Double.parseDouble(components[MINOR_FAULT_INDEX]);
+            double childMinor = Double.parseDouble(components[CHILD_MINOR_FAULT_INDEX]);
+            double major = Double.parseDouble(components[MAJOR_FAULT_INDEX]);
+            double childMajor = Double.parseDouble(components[CHILD_MAJOR_FAULT_INDEX]);
+            minorFaults.set(minor);
+            childMinorFaults.set(childMinor);
+            majorFaults.set(major);
+            childMajorFaults.set(childMajor);
+            parsed = true;
           }
+        }
+        if (!parsed) {
+          // short or empty read, do not report values from an earlier collection
+          return new MetricSnapshots();
         }
         metrics.add(minorFaults.collect());
         metrics.add(childMinorFaults.collect());
