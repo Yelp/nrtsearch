@@ -58,7 +58,10 @@ public class ProcStatCollector implements MultiCollector {
           .build();
 
   private final File statFile;
-  private boolean collectStat;
+  // Only collect if the stat file exists at startup, such as when running on Linux
+  private final boolean collectStat;
+  // Log only the first failure until a collection succeeds, to avoid log spam on every scrape
+  private volatile boolean failureLogged = false;
 
   public ProcStatCollector() {
     this(new File(String.format(STAT_PATH_FORMAT, ProcessHandle.current().pid())));
@@ -79,8 +82,7 @@ public class ProcStatCollector implements MultiCollector {
       try {
         lines = Files.readAllLines(statFile.toPath());
       } catch (IOException e) {
-        logger.warn("Error reading stat info", e);
-        collectStat = false;
+        logFailure("Error reading stat info", e);
         return new MetricSnapshots();
       }
 
@@ -99,14 +101,23 @@ public class ProcStatCollector implements MultiCollector {
         metrics.add(majorFaults.collect());
         metrics.add(childMajorFaults.collect());
       } catch (Exception e) {
-        logger.warn("Error parsing stat result", e);
-        collectStat = false;
+        logFailure("Error parsing stat result", e);
         return new MetricSnapshots();
       }
+      failureLogged = false;
 
       return new MetricSnapshots(metrics);
     } else {
       return new MetricSnapshots();
+    }
+  }
+
+  private void logFailure(String message, Exception e) {
+    if (failureLogged) {
+      logger.debug(message, e);
+    } else {
+      logger.warn(message + ", skipping collection until the stat file can be read and parsed", e);
+      failureLogged = true;
     }
   }
 }

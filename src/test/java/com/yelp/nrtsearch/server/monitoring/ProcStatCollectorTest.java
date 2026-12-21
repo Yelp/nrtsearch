@@ -118,4 +118,35 @@ public class ProcStatCollectorTest {
     Files.delete(statFile.toPath());
     assertEquals(0, collector.collect().size());
   }
+
+  @Test
+  public void testCollectionResumesAfterReadFailure() throws IOException {
+    File statFile = writeStatFile(statLine(1, 2, 3, 4));
+    ProcStatCollector collector = new ProcStatCollector(statFile);
+    Files.delete(statFile.toPath());
+    assertEquals(0, collector.collect().size());
+    assertEquals(0, collector.collect().size());
+
+    Files.writeString(statFile.toPath(), statLine(5, 6, 7, 8));
+    assertEquals(expected(5, 6, 7, 8), values(collector.collect()));
+  }
+
+  @Test
+  public void testCollectionResumesAfterParseFailure() throws IOException {
+    File statFile =
+        writeStatFile(statLine(1, 2, 3, 4).replace(" 1 2 3 4 ", " 1 2 not_a_number 4 "));
+    ProcStatCollector collector = new ProcStatCollector(statFile);
+    assertEquals(0, collector.collect().size());
+
+    Files.writeString(statFile.toPath(), statLine(5, 6, 7, 8));
+    assertEquals(expected(5, 6, 7, 8), values(collector.collect()));
+  }
+
+  @Test
+  public void testMissingFileAtStartupDisablesCollection() throws IOException {
+    File statFile = new File(folder.getRoot(), "stat");
+    ProcStatCollector collector = new ProcStatCollector(statFile);
+    Files.writeString(statFile.toPath(), statLine(5, 6, 7, 8));
+    assertEquals(0, collector.collect().size());
+  }
 }
