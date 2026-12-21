@@ -173,6 +173,11 @@ public class StateCommandUtilsS3ClientTest {
   }
 
   @Test
+  public void testCreateS3Client_detectRegionLegacyEuIsEuWest1() {
+    assertDetectedRegion("EU", Region.EU_WEST_1);
+  }
+
+  @Test
   public void testCreateS3ClientBundle_noNettyOptions() throws IOException {
     String credsFile = writeCredsFile();
     NettyNioAsyncHttpClient.Builder nettyBuilder = spy(NettyNioAsyncHttpClient.builder());

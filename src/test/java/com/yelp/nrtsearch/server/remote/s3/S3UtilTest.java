@@ -577,6 +577,20 @@ public class S3UtilTest {
   }
 
   @Test
+  public void testGetRegionForLocationConstraint() {
+    assertEquals("us-east-1", S3Util.getRegionForLocationConstraint(null));
+    assertEquals("us-east-1", S3Util.getRegionForLocationConstraint(""));
+    assertEquals("us-east-1", S3Util.getRegionForLocationConstraint("US"));
+    assertEquals("eu-west-1", S3Util.getRegionForLocationConstraint("EU"));
+    assertEquals("eu-central-1", S3Util.getRegionForLocationConstraint("eu-central-1"));
+  }
+
+  @Test
+  public void testBuildS3ClientBundle_legacyEuLocationIsEuWest1() {
+    assertDetectedRegion("EU", Region.EU_WEST_1);
+  }
+
+  @Test
   public void testBuildS3ClientBundle_defaultJavaAsyncClient() {
     S3Util.S3ClientBundle bundle = buildBundle("bucketName: test-bucket", "us-west-2");
     try {

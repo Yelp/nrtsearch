@@ -436,6 +436,28 @@ public class S3Util {
     }
   }
 
+  /**
+   * Get the region name for a bucket location constraint returned by GetBucketLocation. Buckets in
+   * us-east-1 have a null or empty location constraint, and some legacy buckets return "US" for
+   * us-east-1 or "EU" for eu-west-1.
+   *
+   * @see <a
+   *     href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLocation.html">GetBucketLocation</a>
+   * @param locationConstraint location constraint, may be null
+   * @return region name
+   */
+  public static String getRegionForLocationConstraint(String locationConstraint) {
+    if (locationConstraint == null
+        || locationConstraint.isEmpty()
+        || locationConstraint.equals("US")) {
+      return "us-east-1";
+    }
+    if (locationConstraint.equals("EU")) {
+      return "eu-west-1";
+    }
+    return locationConstraint;
+  }
+
   public static S3ClientBundle buildS3ClientBundle(NrtsearchConfig configuration) {
     AwsCredentialsProvider awsCredentialsProvider = createCredentialsProvider(configuration);
     final boolean globalBucketAccess = configuration.getEnableGlobalBucketAccess();
@@ -456,12 +478,8 @@ public class S3Util {
       GetBucketLocationResponse locationResponse =
           s3ClientInterim.getBucketLocation(
               GetBucketLocationRequest.builder().bucket(configuration.getBucketName()).build());
-      String regionString = locationResponse.locationConstraintAsString();
-      // In useast-1, the region is returned as null or empty which is equivalent to "us-east-1"
-      // https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLocation.html
-      if (regionString == null || regionString.isEmpty() || regionString.equals("US")) {
-        regionString = "us-east-1";
-      }
+      String regionString =
+          getRegionForLocationConstraint(locationResponse.locationConstraintAsString());
       Region region = Region.of(regionString);
       logger.info(String.format("S3 region: %s", regionString));
       clientBuilder.region(region);

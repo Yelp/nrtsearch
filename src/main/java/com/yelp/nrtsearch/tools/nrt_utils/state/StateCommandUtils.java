@@ -97,12 +97,8 @@ public class StateCommandUtils {
       GetBucketLocationResponse locationResponse =
           s3ClientInterim.getBucketLocation(
               GetBucketLocationRequest.builder().bucket(bucketName).build());
-      clientRegion = locationResponse.locationConstraintAsString();
-      // In useast-1, the region is returned as null or empty which is equivalent to "us-east-1"
-      // https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLocation.html
-      if (clientRegion == null || clientRegion.isEmpty() || clientRegion.equals("US")) {
-        clientRegion = "us-east-1";
-      }
+      clientRegion =
+          S3Util.getRegionForLocationConstraint(locationResponse.locationConstraintAsString());
       s3ClientInterim.close();
     } else {
       clientRegion = region;
