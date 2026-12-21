@@ -118,4 +118,18 @@ public class ProcStatCollectorTest {
     Files.delete(statFile.toPath());
     assertEquals(0, collector.collect().size());
   }
+
+  @Test
+  public void testProcessNameWithSpace() throws IOException {
+    String line = statLine(1001, 2002, 3003, 4004).replace("(java)", "(my proc)");
+    ProcStatCollector collector = new ProcStatCollector(writeStatFile(line));
+    assertEquals(expected(1001, 2002, 3003, 4004), values(collector.collect()));
+  }
+
+  @Test
+  public void testProcessNameWithParenthesis() throws IOException {
+    String line = statLine(1001, 2002, 3003, 4004).replace("(java)", "(a) b (c))");
+    ProcStatCollector collector = new ProcStatCollector(writeStatFile(line));
+    assertEquals(expected(1001, 2002, 3003, 4004), values(collector.collect()));
+  }
 }

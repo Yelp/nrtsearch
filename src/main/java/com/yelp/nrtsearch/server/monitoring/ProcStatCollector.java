@@ -32,10 +32,13 @@ import org.slf4j.LoggerFactory;
 public class ProcStatCollector implements MultiCollector {
   private static final Logger logger = LoggerFactory.getLogger(ProcStatCollector.class);
   private static final String STAT_PATH_FORMAT = "/proc/%d/stat";
-  private static final int MINOR_FAULT_INDEX = 9;
-  private static final int CHILD_MINOR_FAULT_INDEX = 10;
-  private static final int MAJOR_FAULT_INDEX = 11;
-  private static final int CHILD_MAJOR_FAULT_INDEX = 12;
+  // Indices into the fields that follow the process name (comm). The name is enclosed in
+  // parentheses and may itself contain spaces or ')', so fields are parsed after the last ')'.
+  // The first of these fields is the process state, field (3) in proc(5).
+  private static final int MINOR_FAULT_INDEX = 7;
+  private static final int CHILD_MINOR_FAULT_INDEX = 8;
+  private static final int MAJOR_FAULT_INDEX = 9;
+  private static final int CHILD_MAJOR_FAULT_INDEX = 10;
   private static final Gauge minorFaults =
       Gauge.builder()
           .name("nrt_stat_minor_faults")
@@ -86,7 +89,11 @@ public class ProcStatCollector implements MultiCollector {
 
       try {
         for (String line : lines) {
-          String[] components = line.split("\\s+");
+          int commEnd = line.lastIndexOf(')');
+          if (commEnd < 0) {
+            continue;
+          }
+          String[] components = line.substring(commEnd + 1).trim().split("\\s+");
           if (components.length > CHILD_MAJOR_FAULT_INDEX) {
             minorFaults.set(Double.parseDouble(components[MINOR_FAULT_INDEX]));
             childMinorFaults.set(Double.parseDouble(components[CHILD_MINOR_FAULT_INDEX]));
