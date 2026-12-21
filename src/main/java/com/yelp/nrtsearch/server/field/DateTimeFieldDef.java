@@ -400,13 +400,4 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
   public String getDateTimeFormat() {
     return dateTimeFormat;
   }
-
-  /**
-   * Format a epoch millisecond into the field's default formatted string.
-   *
-   * @return The formatted string representation of the input
-   */
-  public String formatEpochMillis(long value) {
-    return dateTimeFormatter.format(Instant.ofEpochMilli(value));
-  }
 }

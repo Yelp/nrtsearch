@@ -474,31 +474,4 @@ public class NrtsearchClient implements Closeable {
         String.format("jsonStr converted to proto FieldDefRequest %s", fieldDefRequest.toString()));
     return fieldDefRequest;
   }
-
-  private SettingsRequest getSettingsRequest(String jsonStr) {
-    logger.info(String.format("Converting fields %s to proto SettingsRequest", jsonStr));
-    SettingsRequest.Builder settingsRequestBuilder = SettingsRequest.newBuilder();
-    try {
-      JsonFormat.parser().merge(jsonStr, settingsRequestBuilder);
-    } catch (InvalidProtocolBufferException e) {
-      throw new RuntimeException(e);
-    }
-    // set defaults
-    if (settingsRequestBuilder.getNrtCachingDirectoryMaxMergeSizeMB() == 0) {
-      settingsRequestBuilder.setNrtCachingDirectoryMaxMergeSizeMB(5.0);
-    }
-    if (settingsRequestBuilder.getNrtCachingDirectoryMaxSizeMB() == 0) {
-      settingsRequestBuilder.setNrtCachingDirectoryMaxSizeMB(60.0);
-    }
-    if (settingsRequestBuilder.getDirectory().isEmpty()) {
-      settingsRequestBuilder.setDirectory("FSDirectory");
-    }
-    if (settingsRequestBuilder.getNormsFormat().isEmpty()) {
-      settingsRequestBuilder.setNormsFormat("Lucene80");
-    }
-    SettingsRequest settingsRequest = settingsRequestBuilder.build();
-    logger.info(
-        String.format("jsonStr converted to proto SettingsRequest %s", settingsRequest.toString()));
-    return settingsRequest;
-  }
 }
