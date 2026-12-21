@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.query;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -36,6 +37,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.apache.lucene.index.Term;
 import org.junit.Test;
 
 public class MatchPhrasePrefixQueryTest extends ServerTestCase {
@@ -246,5 +248,50 @@ public class MatchPhrasePrefixQueryTest extends ServerTestCase {
           Integer.parseInt(hit.getFieldsOrThrow("doc_id").getFieldValue(0).getTextValue()));
     }
     assertEquals(uniqueIds, responseIds);
+  }
+
+  private static com.yelp.nrtsearch.server.query.MatchPhrasePrefixQuery buildLuceneQuery(
+      String field, List<String> terms, int maxExpansions, int slop) {
+    ArrayList<Term[]> termArrays = new ArrayList<>();
+    ArrayList<Integer> positions = new ArrayList<>();
+    for (int i = 0; i < terms.size(); ++i) {
+      termArrays.add(new Term[] {new Term(field, terms.get(i))});
+      positions.add(i);
+    }
+    return new com.yelp.nrtsearch.server.query.MatchPhrasePrefixQuery(
+        field, termArrays, positions, maxExpansions, slop);
+  }
+
+  @Test
+  public void testEqualsAndHashCode() {
+    org.apache.lucene.search.Query query1 = buildLuceneQuery("field", List.of("t1", "p"), 10, 1);
+    org.apache.lucene.search.Query query2 = buildLuceneQuery("field", List.of("t1", "p"), 10, 1);
+    assertEquals(query1, query2);
+    assertEquals(query1.hashCode(), query2.hashCode());
+  }
+
+  @Test
+  public void testNotEqualsDifferentMaxExpansions() {
+    org.apache.lucene.search.Query query1 = buildLuceneQuery("field", List.of("t1", "p"), 10, 1);
+    org.apache.lucene.search.Query query2 = buildLuceneQuery("field", List.of("t1", "p"), 20, 1);
+    assertNotEquals(query1, query2);
+    assertNotEquals(query1.hashCode(), query2.hashCode());
+  }
+
+  @Test
+  public void testNotEqualsDifferentSlopTermsPositions() {
+    org.apache.lucene.search.Query query = buildLuceneQuery("field", List.of("t1", "p"), 10, 1);
+    assertNotEquals(query, buildLuceneQuery("field", List.of("t1", "p"), 10, 2));
+    assertNotEquals(query, buildLuceneQuery("field", List.of("t1", "q"), 10, 1));
+    assertNotEquals(query, buildLuceneQuery("field", List.of("t1", "t2", "p"), 10, 1));
+  }
+
+  @Test
+  public void testNotEqualsDifferentField() {
+    // With no terms the field is not carried by any Term, so it must be compared directly
+    org.apache.lucene.search.Query query1 = buildLuceneQuery("field1", List.of(), 10, 1);
+    org.apache.lucene.search.Query query2 = buildLuceneQuery("field2", List.of(), 10, 1);
+    assertNotEquals(query1, query2);
+    assertNotEquals(query1.hashCode(), query2.hashCode());
   }
 }
