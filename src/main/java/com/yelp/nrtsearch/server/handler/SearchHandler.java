@@ -45,6 +45,8 @@ import com.yelp.nrtsearch.server.state.GlobalState;
 import com.yelp.nrtsearch.server.utils.ObjectToCompositeFieldTransformer;
 import com.yelp.nrtsearch.server.utils.ProtoMessagePrinter;
 import com.yelp.nrtsearch.server.warming.Warmer;
+import io.grpc.Context;
+import io.grpc.Deadline;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
@@ -72,6 +74,10 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
       ProtoMessagePrinter.omittingInsignificantWhitespace();
 
   private static final Logger logger = LoggerFactory.getLogger(SearchHandler.class);
+
+  /** Maximum time to wait for a requested searcher version when the request has no deadline. */
+  static final long MAX_VERSION_WAIT_MS = 60_000;
+
   private final ExecutorService searchExecutor;
   private final boolean warming;
 
@@ -373,15 +379,10 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
                     + " vs currentVersion="
                     + currentVersion);
 
-            // TODO: should we have some timeout here? if user passes bogus future version, we hang
-            // forever:
-
             // user is asking for search version beyond what we are currently searching ... wait for
-            // us to refresh to it:
+            // us to refresh to it, bounded by the request deadline:
 
             state.release(current);
-
-            // TODO: Use FutureTask<SearcherAndTaxonomy> here?
 
             // nocommit: do this in an async way instead!  this task should be parked somewhere and
             // resumed once refresh runs and exposes
@@ -405,7 +406,7 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
                         lock.lock();
                         try {
                           logger.info("SearchHandler: now signal new version");
-                          cond.signal();
+                          cond.signalAll();
                         } finally {
                           lock.unlock();
                         }
@@ -418,21 +419,7 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
             state.addRefreshListener(listener);
             lock.lock();
             try {
-              current = state.acquire();
-              if (((DirectoryReader) current.searcher().getIndexReader()).getVersion() < version) {
-                // still not there yet
-                state.release(current);
-                cond.await();
-                current = state.acquire();
-                logger.info(
-                    "SearchHandler: await released,  current version "
-                        + ((DirectoryReader) current.searcher().getIndexReader()).getVersion()
-                        + " required minimum version "
-                        + version);
-                assert ((DirectoryReader) current.searcher().getIndexReader()).getVersion()
-                    >= version;
-              }
-              s = current;
+              s = awaitSearcherVersion(state, version, lock, cond);
             } finally {
               lock.unlock();
               state.removeRefreshListener(listener);
@@ -442,6 +429,7 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
             // but this searcher has timed out.  App
             // should present a "your session expired" to
             // user:
+            state.release(current);
             throw new RuntimeException(
                 "searcher: This searcher has expired version="
                     + version
@@ -488,6 +476,79 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
     }
 
     return s;
+  }
+
+  /**
+   * Wait for a searcher with at least the given version, while holding the lock associated with the
+   * given condition. The condition is signaled by a refresh listener when a new version may be
+   * available. The version is always re-checked after waking up, so spurious wakeups are handled.
+   * The wait is bounded by the gRPC request deadline, or {@link #MAX_VERSION_WAIT_MS} when the
+   * request has no deadline, and stops early if the request is cancelled. The caller must hold the
+   * lock.
+   *
+   * @return acquired searcher with version >= requested version, caller must release
+   * @throws StatusRuntimeException DEADLINE_EXCEEDED or CANCELLED if the version does not become
+   *     visible in time
+   */
+  private static SearcherTaxonomyManager.SearcherAndTaxonomy awaitSearcherVersion(
+      ShardState state, long version, Lock lock, Condition cond)
+      throws IOException, InterruptedException {
+    Context grpcContext = Context.current();
+    Deadline deadline = grpcContext.getDeadline();
+    long waitNanos =
+        deadline != null
+            ? deadline.timeRemaining(TimeUnit.NANOSECONDS)
+            : TimeUnit.MILLISECONDS.toNanos(MAX_VERSION_WAIT_MS);
+    long waitEndNanos = System.nanoTime() + waitNanos;
+    // Wake up when the request is cancelled, which includes the deadline expiring
+    Context.CancellationListener cancellationListener =
+        context -> {
+          lock.lock();
+          try {
+            cond.signalAll();
+          } finally {
+            lock.unlock();
+          }
+        };
+    grpcContext.addListener(cancellationListener, Runnable::run);
+    try {
+      return awaitSearcherVersion(state, version, cond, grpcContext, deadline, waitEndNanos);
+    } finally {
+      grpcContext.removeListener(cancellationListener);
+    }
+  }
+
+  private static SearcherTaxonomyManager.SearcherAndTaxonomy awaitSearcherVersion(
+      ShardState state,
+      long version,
+      Condition cond,
+      Context grpcContext,
+      Deadline deadline,
+      long waitEndNanos)
+      throws IOException, InterruptedException {
+    while (true) {
+      SearcherTaxonomyManager.SearcherAndTaxonomy current = state.acquire();
+      long currentVersion = ((DirectoryReader) current.searcher().getIndexReader()).getVersion();
+      if (currentVersion >= version) {
+        return current;
+      }
+      state.release(current);
+
+      long remainingNanos = waitEndNanos - System.nanoTime();
+      if (grpcContext.isCancelled() || remainingNanos <= 0) {
+        boolean timedOut = remainingNanos <= 0 || (deadline != null && deadline.isExpired());
+        Status status = timedOut ? Status.DEADLINE_EXCEEDED : Status.CANCELLED;
+        throw status
+            .withDescription(
+                (timedOut ? "Timed out" : "Request cancelled")
+                    + " waiting for searcher version="
+                    + version
+                    + ", currentVersion="
+                    + currentVersion)
+            .asRuntimeException();
+      }
+      cond.awaitNanos(remainingNanos);
+    }
   }
 
   /** Returns a ref. */
