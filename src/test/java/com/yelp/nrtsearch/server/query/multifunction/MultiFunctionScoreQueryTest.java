@@ -16,6 +16,7 @@
 package com.yelp.nrtsearch.server.query.multifunction;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertThrows;
 
 import com.google.type.LatLng;
@@ -32,6 +33,7 @@ import com.yelp.nrtsearch.server.grpc.Script;
 import com.yelp.nrtsearch.server.grpc.SearchRequest;
 import com.yelp.nrtsearch.server.grpc.SearchResponse;
 import com.yelp.nrtsearch.server.grpc.SearchResponse.Hit;
+import com.yelp.nrtsearch.server.index.IndexState;
 import com.yelp.nrtsearch.server.script.js.JsScriptEngine;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -1123,5 +1125,66 @@ public class MultiFunctionScoreQueryTest extends ServerTestCase {
                                 .build())
                         .build())
                 .build());
+  }
+
+  private GeoPointDecayFilterFunction buildGeoPointDecayFilterFunction(
+      MultiFunctionScoreQuery.DecayType decayType) throws IOException {
+    IndexState indexState = getGlobalState().getIndexOrThrow(DEFAULT_TEST_INDEX);
+    MultiFunctionScoreQuery.DecayFunction decayFunction =
+        MultiFunctionScoreQuery.DecayFunction.newBuilder()
+            .setDecay(0.99f)
+            .setDecayType(decayType)
+            .setOffset("0 m")
+            .setScale("1 km")
+            .setGeoPoint(LatLng.newBuilder().setLatitude(40.7128).setLongitude(-74.0060).build())
+            .setFieldName("lat_lon_field")
+            .build();
+    return new GeoPointDecayFilterFunction(null, 0.7f, decayFunction, indexState.docLookup);
+  }
+
+  @Test
+  public void testGeoPointDecayFilterFunctionEquality() throws IOException {
+    for (MultiFunctionScoreQuery.DecayType decayType :
+        List.of(
+            MultiFunctionScoreQuery.DecayType.DECAY_TYPE_GUASSIAN,
+            MultiFunctionScoreQuery.DecayType.DECAY_TYPE_EXPONENTIAL,
+            MultiFunctionScoreQuery.DecayType.DECAY_TYPE_LINEAR)) {
+      GeoPointDecayFilterFunction first = buildGeoPointDecayFilterFunction(decayType);
+      GeoPointDecayFilterFunction second = buildGeoPointDecayFilterFunction(decayType);
+      assertEquals(first, second);
+      assertEquals(first.hashCode(), second.hashCode());
+      assertEquals(first.toString(), second.toString());
+    }
+  }
+
+  @Test
+  public void testGeoPointDecayFilterFunctionDifferentDecayTypeNotEqual() throws IOException {
+    // Use the same scale for both so only the decay type differs
+    GeoPointDecayFilterFunction gaussian =
+        buildGeoPointDecayFilterFunction(MultiFunctionScoreQuery.DecayType.DECAY_TYPE_GUASSIAN);
+    GeoPointDecayFilterFunction exponential =
+        buildGeoPointDecayFilterFunction(MultiFunctionScoreQuery.DecayType.DECAY_TYPE_EXPONENTIAL);
+    GeoPointDecayFilterFunction linear =
+        buildGeoPointDecayFilterFunction(MultiFunctionScoreQuery.DecayType.DECAY_TYPE_LINEAR);
+    assertNotEquals(gaussian, exponential);
+    assertNotEquals(gaussian, linear);
+    assertNotEquals(exponential, linear);
+  }
+
+  @Test
+  public void testDecayFunctionEquality() {
+    assertEquals(new GuassianDecayFunction(), new GuassianDecayFunction());
+    assertEquals(new GuassianDecayFunction().hashCode(), new GuassianDecayFunction().hashCode());
+    assertEquals(new ExponentialDecayFunction(), new ExponentialDecayFunction());
+    assertEquals(
+        new ExponentialDecayFunction().hashCode(), new ExponentialDecayFunction().hashCode());
+    assertEquals(new LinearDecayFunction(), new LinearDecayFunction());
+    assertEquals(new LinearDecayFunction().hashCode(), new LinearDecayFunction().hashCode());
+    assertNotEquals(new GuassianDecayFunction(), new ExponentialDecayFunction());
+    assertNotEquals(new GuassianDecayFunction(), new LinearDecayFunction());
+    assertNotEquals(new ExponentialDecayFunction(), new LinearDecayFunction());
+    assertEquals("GuassianDecayFunction", new GuassianDecayFunction().toString());
+    assertEquals("ExponentialDecayFunction", new ExponentialDecayFunction().toString());
+    assertEquals("LinearDecayFunction", new LinearDecayFunction().toString());
   }
 }
