@@ -421,7 +421,20 @@ public class DrillSidewaysImpl extends DrillSideways {
                 fieldDef.getName(),
                 shardState.getSSDVState(indexState, searcherAndTaxonomyManager, fieldDef),
                 c);
-        facetResult = filteredSSDVFacetCounts.getTopChildren(facet.getTopN(), fieldDef.getName());
+        if (facet.getTopN() > 0) {
+          facetResult = filteredSSDVFacetCounts.getTopChildren(facet.getTopN(), fieldDef.getName());
+        } else {
+          // no topN, return the count for each requested label, same as taxonomy facets
+          List<LabelAndValue> results = new ArrayList<>();
+          for (String label : facet.getLabelsList()) {
+            results.add(
+                new LabelAndValue(
+                    label, filteredSSDVFacetCounts.getSpecificValue(fieldDef.getName(), label)));
+          }
+          facetResult =
+              new FacetResult(
+                  fieldDef.getName(), new String[0], -1, results.toArray(new LabelAndValue[0]), -1);
+        }
       } else {
         SortedSetDocValuesFacetCounts sortedSetDocValuesFacetCounts =
             new SortedSetDocValuesFacetCounts(

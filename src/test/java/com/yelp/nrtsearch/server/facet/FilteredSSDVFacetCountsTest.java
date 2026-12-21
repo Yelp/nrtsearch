@@ -272,6 +272,104 @@ public class FilteredSSDVFacetCountsTest extends ServerTestCase {
     assertResponse(searchResponse, 0);
   }
 
+  @Test
+  public void testLabelsWithoutTopN() {
+    Facet facet =
+        Facet.newBuilder()
+            .setName("test_facet")
+            .setDim("sorted_doc_values_facet_field")
+            .addLabels("M1")
+            .addLabels("M3")
+            .addLabels("M2")
+            .build();
+    // label counts are returned in request order, matching taxonomy facets
+    queryAndVerify(
+        facet,
+        -1,
+        LabelAndValue.newBuilder().setLabel("M1").setValue(2).build(),
+        LabelAndValue.newBuilder().setLabel("M3").setValue(1).build(),
+        LabelAndValue.newBuilder().setLabel("M2").setValue(3).build());
+  }
+
+  @Test
+  public void testLabelsWithoutTopNSingle() {
+    Facet facet =
+        Facet.newBuilder()
+            .setName("test_facet")
+            .setDim("sorted_doc_values_facet_field_single_valued")
+            .addLabels("S2")
+            .addLabels("S1")
+            .build();
+    queryAndVerify(
+        facet,
+        -1,
+        LabelAndValue.newBuilder().setLabel("S2").setValue(1).build(),
+        LabelAndValue.newBuilder().setLabel("S1").setValue(2).build());
+  }
+
+  @Test
+  public void testLabelsWithoutTopNNotPresent() {
+    Facet facet =
+        Facet.newBuilder()
+            .setName("test_facet")
+            .setDim("sorted_doc_values_facet_field")
+            .addLabels("M2")
+            .addLabels("M4")
+            .build();
+    // a label not in the index has value -1, matching taxonomy facets
+    queryAndVerify(
+        facet,
+        -1,
+        LabelAndValue.newBuilder().setLabel("M2").setValue(3).build(),
+        LabelAndValue.newBuilder().setLabel("M4").setValue(-1).build());
+  }
+
+  @Test
+  public void testLabelsWithoutTopNNoHits() {
+    Facet facet =
+        Facet.newBuilder()
+            .setName("test_facet")
+            .setDim("sorted_doc_values_facet_field")
+            .addLabels("M1")
+            .addLabels("M4")
+            .build();
+    for (String index : Arrays.asList(DEFAULT_TEST_INDEX, MULTI_SEGMENT_INDEX)) {
+      SearchResponse searchResponse = doNoHitsQuery(index, facet);
+      assertResponse(
+          searchResponse,
+          -1,
+          LabelAndValue.newBuilder().setLabel("M1").setValue(0).build(),
+          LabelAndValue.newBuilder().setLabel("M4").setValue(-1).build());
+    }
+  }
+
+  private SearchResponse doNoHitsQuery(String index, Facet facet) {
+    return getGrpcServer()
+        .getBlockingStub()
+        .search(
+            SearchRequest.newBuilder()
+                .setIndexName(index)
+                .setStartHit(0)
+                .setTopHits(10)
+                .addFacets(facet)
+                .setQuery(
+                    Query.newBuilder()
+                        .setBooleanQuery(
+                            BooleanQuery.newBuilder()
+                                .addClauses(
+                                    BooleanClause.newBuilder()
+                                        .setOccur(BooleanClause.Occur.MUST_NOT)
+                                        .setQuery(
+                                            Query.newBuilder()
+                                                .setMatchAllQuery(
+                                                    MatchAllQuery.newBuilder().build())
+                                                .build())
+                                        .build())
+                                .build())
+                        .build())
+                .build());
+  }
+
   private void queryAndVerify(Facet facet, int childCount, LabelAndValue... expectedValues) {
     SearchResponse response = doQuery(DEFAULT_TEST_INDEX, facet);
     assertResponse(response, childCount, expectedValues);
