@@ -95,28 +95,44 @@ public class ClientTlsTest {
   }
 
   private void startServerWithConfig(String... securityLines) throws IOException {
-    port = PortUtils.findAvailablePort();
-    String config =
-        String.join(
-            "\n",
-            "port: " + port,
-            "replicationPort: " + PortUtils.findAvailablePort(),
-            "bucketName: " + BUCKET,
-            "stateDir: " + folder.newFolder("state"),
-            "indexDir: " + folder.newFolder("index"),
-            String.join("\n", securityLines));
-    NrtsearchConfig configuration =
-        new NrtsearchConfig(new ByteArrayInputStream(config.getBytes()));
-    executorFactory = new ExecutorFactory(configuration.getThreadPoolConfiguration());
-    server =
-        Guice.createInjector(
-                new TestNrtsearchModule(
-                    configuration,
-                    S3_PROVIDER.getAmazonS3(),
-                    S3_PROVIDER.getS3AsyncClient(),
-                    executorFactory))
-            .getInstance(NrtsearchServer.class);
-    server.start();
+    String stateDir = folder.newFolder("state").toString();
+    String indexDir = folder.newFolder("index").toString();
+    // The client port must be in the config before startup, so retry with a fresh port if it is
+    // taken before the server binds it. The replication port is not used, so let the OS pick it.
+    PortUtils.retryOnBindFailure(
+        () -> {
+          port = PortUtils.findAvailablePort();
+          String config =
+              String.join(
+                  "\n",
+                  "port: " + port,
+                  "replicationPort: 0",
+                  "bucketName: " + BUCKET,
+                  "stateDir: " + stateDir,
+                  "indexDir: " + indexDir,
+                  String.join("\n", securityLines));
+          NrtsearchConfig configuration =
+              new NrtsearchConfig(new ByteArrayInputStream(config.getBytes()));
+          executorFactory = new ExecutorFactory(configuration.getThreadPoolConfiguration());
+          server =
+              Guice.createInjector(
+                      new TestNrtsearchModule(
+                          configuration,
+                          S3_PROVIDER.getAmazonS3(),
+                          S3_PROVIDER.getS3AsyncClient(),
+                          executorFactory))
+                  .getInstance(NrtsearchServer.class);
+          try {
+            server.start();
+          } catch (IOException e) {
+            server.stop();
+            executorFactory.close();
+            server = null;
+            executorFactory = null;
+            throw e;
+          }
+          return null;
+        });
   }
 
   private TlsChannelCredentials.Builder trustingCa() throws IOException {

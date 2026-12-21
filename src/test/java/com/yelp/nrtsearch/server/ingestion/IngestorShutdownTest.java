@@ -27,6 +27,8 @@ import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.test_utils.AmazonS3Provider;
 import com.yelp.nrtsearch.test_utils.PortUtils;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -105,38 +107,52 @@ public class IngestorShutdownTest {
         classname: %s
         """
             .formatted(RecordingIngestPlugin.class.getName()));
-    NrtsearchConfig config =
-        new NrtsearchConfig(
-            new ByteArrayInputStream(
-                """
-                nodeName: "test-node"
-                port: %d
-                replicationPort: %d
-                bucketName: test-bucket
-                plugins: [recording-ingest]
-                pluginSearchPath: "%s"
-                stateDir: "%s"
-                indexDir: "%s"
-                """
-                    .formatted(
-                        PortUtils.findAvailablePort(),
-                        PortUtils.findAvailablePort(),
-                        pluginDir.getParent(),
-                        FOLDER.newFolder(pluginsDirName + "-state"),
-                        FOLDER.newFolder(pluginsDirName + "-index"))
-                    .getBytes()));
-    ExecutorFactory executorFactory = new ExecutorFactory(config.getThreadPoolConfiguration());
-    executorFactories.add(executorFactory);
-    NrtsearchServer server =
-        Guice.createInjector(
-                new TestNrtsearchModule(
-                    config,
-                    S3_PROVIDER.getAmazonS3(),
-                    S3_PROVIDER.getS3AsyncClient(),
-                    executorFactory))
-            .getInstance(NrtsearchServer.class);
-    server.start();
-    return server;
+    File stateDir = FOLDER.newFolder(pluginsDirName + "-state");
+    File indexDir = FOLDER.newFolder(pluginsDirName + "-index");
+    // The client port must be in the config before startup, so retry with a fresh port if it is
+    // taken before the server binds it. The replication port is not used, so let the OS pick it.
+    return PortUtils.retryOnBindFailure(
+        () -> {
+          NrtsearchConfig config =
+              new NrtsearchConfig(
+                  new ByteArrayInputStream(
+                      """
+                      nodeName: "test-node"
+                      port: %d
+                      replicationPort: 0
+                      bucketName: test-bucket
+                      plugins: [recording-ingest]
+                      pluginSearchPath: "%s"
+                      stateDir: "%s"
+                      indexDir: "%s"
+                      """
+                          .formatted(
+                              PortUtils.findAvailablePort(),
+                              pluginDir.getParent(),
+                              stateDir,
+                              indexDir)
+                          .getBytes()));
+          ExecutorFactory executorFactory =
+              new ExecutorFactory(config.getThreadPoolConfiguration());
+          executorFactories.add(executorFactory);
+          NrtsearchServer server =
+              Guice.createInjector(
+                      new TestNrtsearchModule(
+                          config,
+                          S3_PROVIDER.getAmazonS3(),
+                          S3_PROVIDER.getS3AsyncClient(),
+                          executorFactory))
+                  .getInstance(NrtsearchServer.class);
+          try {
+            server.start();
+          } catch (IOException e) {
+            server.stop();
+            // A failed attempt may have started and stopped the ingestor.
+            resetCounters();
+            throw e;
+          }
+          return server;
+        });
   }
 
   /** An ingestion plugin whose ingestor only records start and stop. */

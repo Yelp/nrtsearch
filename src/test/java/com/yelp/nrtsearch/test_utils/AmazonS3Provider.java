@@ -70,7 +70,7 @@ public class AmazonS3Provider extends ExternalResource {
    * <p>Handles two failure modes:
    *
    * <ol>
-   *   <li>BindException — {@link PortUtils#findAvailablePort()} TOCTOU race; retries on a new port.
+   *   <li>Startup failure — retries with a new instance.
    *   <li>Phase 2 exhaustion — Akka accepts connections (Phase 1 ok) but its PUT routing never
    *       becomes functional; shuts down the stuck instance and starts fresh.
    * </ol>
@@ -82,10 +82,11 @@ public class AmazonS3Provider extends ExternalResource {
   public static StartedMock startS3Mock(String s3Path) throws IOException {
     Exception lastException = null;
     for (int attempt = 0; attempt < 5; attempt++) {
-      int port = PortUtils.findAvailablePort();
-      S3Mock mockApi = new S3Mock.Builder().withPort(port).withFileBackend(s3Path).build();
+      // Port 0: the OS picks a free port at bind time, and we read it back from the binding.
+      S3Mock mockApi = new S3Mock.Builder().withPort(0).withFileBackend(s3Path).build();
+      int port;
       try {
-        mockApi.start();
+        port = mockApi.start().localAddress().getPort();
       } catch (Exception e) {
         lastException = e;
         continue;

@@ -54,7 +54,7 @@ public class NrtsearchTest {
   @Rule
   public final TestNrtsearchServer testServer =
       new TestNrtsearchServer(
-          getConfig(), S3_PROVIDER.getAmazonS3(), S3_PROVIDER.getS3AsyncClient());
+          this::getConfig, S3_PROVIDER.getAmazonS3(), S3_PROVIDER.getS3AsyncClient());
 
   public NrtsearchTest() throws IOException {}
 
@@ -124,8 +124,10 @@ public class NrtsearchTest {
    * @param config A {@link Map} which will be used to built {@link NrtsearchConfig}
    */
   protected void addNrtsearchConfigs(Map<String, Object> config) {
+    // Called again with a fresh port if the port is taken before the server binds it. The test
+    // server does not use the replication port, so let the OS pick it.
     config.put("port", PortUtils.findAvailablePort());
-    config.put("replicationPort", PortUtils.findAvailablePort());
+    config.put("replicationPort", 0);
     config.put("bucketName", getS3BucketName());
     config.put("plugins", getPlugins());
     config.put("pluginSearchPath", getPluginSearchPath().toAbsolutePath().toString());

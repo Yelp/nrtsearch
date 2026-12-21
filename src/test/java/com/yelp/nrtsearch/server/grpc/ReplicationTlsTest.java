@@ -74,43 +74,66 @@ public class ReplicationTlsTest {
     return file.getAbsolutePath();
   }
 
-  /** Starts a server and returns a plaintext client for its client port. */
-  private NrtsearchClient start(String name, int port, int replicationPort, String... extra)
+  /** A started server's plaintext client, and its replication port if it was chosen up front. */
+  private record Started(NrtsearchClient client, int replicationPort) {}
+
+  /**
+   * Starts a server and returns a plaintext client for its client port. Ports in the config must be
+   * chosen before startup, so startup is retried with fresh ports if one is taken before the server
+   * binds it.
+   *
+   * @param pickReplicationPort choose the replication port up front, for a primary whose port goes
+   *     in the replica's config; otherwise the OS picks it, and the replica reports the bound port
+   *     to the primary
+   */
+  private Started start(String name, boolean pickReplicationPort, String... extra)
       throws IOException {
-    List<String> lines =
-        new ArrayList<>(
-            List.of(
-                "nodeName: " + name,
-                "serviceName: replication-tls",
-                "bucketName: " + BUCKET,
-                "stateDir: " + folder.newFolder(name + "_state"),
-                "indexDir: " + folder.newFolder(name + "_index"),
-                "port: " + port,
-                "replicationPort: " + replicationPort,
-                "syncInitialNrtPoint: true",
-                "security:",
-                "  replicationTls:",
-                "    certFile: " + file("server1.pem"),
-                "    keyFile: " + file("server1.key"),
-                "    caFile: " + file("ca.pem")));
-    lines.addAll(List.of(extra));
-    NrtsearchConfig config =
-        new NrtsearchConfig(new ByteArrayInputStream(String.join("\n", lines).getBytes()));
-    ExecutorFactory executorFactory = new ExecutorFactory(config.getThreadPoolConfiguration());
-    executors.add(executorFactory);
-    NrtsearchServer server =
-        Guice.createInjector(
-                new TestNrtsearchModule(
-                    config,
-                    S3_PROVIDER.getAmazonS3(),
-                    S3_PROVIDER.getS3AsyncClient(),
-                    executorFactory))
-            .getInstance(NrtsearchServer.class);
-    server.start();
-    servers.add(server);
-    NrtsearchClient client = new NrtsearchClient("localhost", port);
-    clients.add(client);
-    return client;
+    return PortUtils.retryOnBindFailure(
+        () -> {
+          int port = PortUtils.findAvailablePort();
+          int replicationPort = pickReplicationPort ? PortUtils.findAvailablePort() : 0;
+          List<String> lines =
+              new ArrayList<>(
+                  List.of(
+                      "nodeName: " + name,
+                      "serviceName: replication-tls",
+                      "bucketName: " + BUCKET,
+                      // New folders on each attempt: a failed attempt may leave an index open.
+                      "stateDir: " + folder.newFolder(),
+                      "indexDir: " + folder.newFolder(),
+                      "port: " + port,
+                      "replicationPort: " + replicationPort,
+                      "syncInitialNrtPoint: true",
+                      "security:",
+                      "  replicationTls:",
+                      "    certFile: " + file("server1.pem"),
+                      "    keyFile: " + file("server1.key"),
+                      "    caFile: " + file("ca.pem")));
+          lines.addAll(List.of(extra));
+          NrtsearchConfig config =
+              new NrtsearchConfig(new ByteArrayInputStream(String.join("\n", lines).getBytes()));
+          ExecutorFactory executorFactory =
+              new ExecutorFactory(config.getThreadPoolConfiguration());
+          executors.add(executorFactory);
+          NrtsearchServer server =
+              Guice.createInjector(
+                      new TestNrtsearchModule(
+                          config,
+                          S3_PROVIDER.getAmazonS3(),
+                          S3_PROVIDER.getS3AsyncClient(),
+                          executorFactory))
+                  .getInstance(NrtsearchServer.class);
+          try {
+            server.start();
+          } catch (IOException e) {
+            server.stop();
+            throw e;
+          }
+          servers.add(server);
+          NrtsearchClient client = new NrtsearchClient("localhost", port);
+          clients.add(client);
+          return new Started(client, replicationPort);
+        });
   }
 
   private static void addDocs(NrtsearchClient client, int from, int to) throws Exception {
@@ -145,12 +168,10 @@ public class ReplicationTlsTest {
 
   @Test
   public void testReplicationOverMtls() throws Exception {
-    int primaryReplicationPort = PortUtils.findAvailablePort();
-    NrtsearchClient primary =
+    Started primaryServer =
         start(
             "primary",
-            PortUtils.findAvailablePort(),
-            primaryReplicationPort,
+            true,
             "stateConfig:",
             "  backendType: REMOTE",
             "  remote:",
@@ -159,6 +180,7 @@ public class ReplicationTlsTest {
             "  autoStart: true",
             "  dataLocationType: REMOTE",
             "  mode: PRIMARY");
+    NrtsearchClient primary = primaryServer.client();
     primary
         .getBlockingStub()
         .createIndex(CreateIndexRequest.newBuilder().setIndexName(INDEX).build());
@@ -181,20 +203,20 @@ public class ReplicationTlsTest {
     // The replica's index auto-starts at startup, before any RPC, from the remote state.
     NrtsearchClient replica =
         start(
-            "replica",
-            PortUtils.findAvailablePort(),
-            PortUtils.findAvailablePort(),
-            "stateConfig:",
-            "  backendType: REMOTE",
-            "  remote:",
-            "    readOnly: true",
-            "indexStartConfig:",
-            "  autoStart: true",
-            "  dataLocationType: REMOTE",
-            "  mode: REPLICA",
-            "  primaryDiscovery:",
-            "    host: localhost",
-            "    port: " + primaryReplicationPort);
+                "replica",
+                false,
+                "stateConfig:",
+                "  backendType: REMOTE",
+                "  remote:",
+                "    readOnly: true",
+                "indexStartConfig:",
+                "  autoStart: true",
+                "  dataLocationType: REMOTE",
+                "  mode: REPLICA",
+                "  primaryDiscovery:",
+                "    host: localhost",
+                "    port: " + primaryServer.replicationPort())
+            .client();
     awaitHits(replica, 3);
 
     // New documents reach the replica only through the primary's mTLS call back to it.
