@@ -17,6 +17,7 @@ package com.yelp.nrtsearch.tools.nrt_utils.state;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -43,6 +44,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
+import software.amazon.awssdk.core.exception.SdkClientException;
 import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
 import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
 import software.amazon.awssdk.regions.Region;
@@ -170,6 +172,24 @@ public class StateCommandUtilsS3ClientTest {
   @Test
   public void testCreateS3Client_detectRegionLegacyUsIsUsEast1() {
     assertDetectedRegion("US", Region.US_EAST_1);
+  }
+
+  @Test
+  public void testCreateS3Client_detectRegionFailureClosesInterimClient() {
+    S3Client interimClient = mock(S3Client.class);
+    SdkClientException exception = SdkClientException.create("simulated failure");
+    when(interimClient.getBucketLocation(any(GetBucketLocationRequest.class))).thenThrow(exception);
+    S3ClientBuilder interimBuilder = mock(S3ClientBuilder.class, RETURNS_SELF);
+    when(interimBuilder.build()).thenReturn(interimClient);
+    try (MockedStatic<S3Client> mockedS3Client = mockStatic(S3Client.class)) {
+      mockedS3Client.when(S3Client::builder).thenReturn(interimBuilder);
+      SdkClientException thrown =
+          assertThrows(
+              SdkClientException.class,
+              () -> StateCommandUtils.createS3Client(BUCKET, null, null, null, 2));
+      assertSame(exception, thrown);
+    }
+    verify(interimClient).close();
   }
 
   @Test

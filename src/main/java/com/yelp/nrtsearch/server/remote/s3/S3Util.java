@@ -447,12 +447,11 @@ public class S3Util {
       clientBuilder.crossRegionAccessEnabled(true);
     }
 
-    try {
-      S3Client s3ClientInterim =
-          S3Client.builder()
-              .credentialsProvider(createCredentialsProvider(configuration))
-              .crossRegionAccessEnabled(globalBucketAccess)
-              .build();
+    try (S3Client s3ClientInterim =
+        S3Client.builder()
+            .credentialsProvider(createCredentialsProvider(configuration))
+            .crossRegionAccessEnabled(globalBucketAccess)
+            .build()) {
       GetBucketLocationResponse locationResponse =
           s3ClientInterim.getBucketLocation(
               GetBucketLocationRequest.builder().bucket(configuration.getBucketName()).build());
@@ -465,7 +464,6 @@ public class S3Util {
       Region region = Region.of(regionString);
       logger.info(String.format("S3 region: %s", regionString));
       clientBuilder.region(region);
-      s3ClientInterim.close();
     } catch (SdkException sdkClientException) {
       logger.warn(
           "failed to get the location of S3 bucket: "

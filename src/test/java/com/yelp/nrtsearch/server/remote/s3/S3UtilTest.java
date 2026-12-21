@@ -144,6 +144,7 @@ public class S3UtilTest {
       assertSame(dummyClient, bundle.s3Client());
       assertNull(bundle.s3AsyncClient());
     }
+    verify(interimClient).close();
   }
 
   @Test
