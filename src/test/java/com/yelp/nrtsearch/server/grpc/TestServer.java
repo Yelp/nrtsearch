@@ -47,13 +47,15 @@ import com.yelp.nrtsearch.test_utils.AmazonS3Provider;
 import com.yelp.nrtsearch.test_utils.TestDocumentHelper;
 import io.findify.s3mock.S3Mock;
 import io.grpc.Server;
-import io.grpc.ServerBuilder;
 import io.grpc.ServerInterceptors;
 import io.grpc.StatusRuntimeException;
+import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.prometheus.metrics.model.registry.PrometheusRegistry;
 import java.io.ByteArrayInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -302,7 +304,7 @@ public class TestServer {
             configuration, remoteBackend, prometheusRegistry, executorFactory, plugins);
 
     replicationServer =
-        ServerBuilder.forPort(0)
+        NettyServerBuilder.forAddress(loopbackAddress(0))
             .addService(
                 new ReplicationServerImpl(
                     serverImpl.getGlobalState(), configuration.getVerifyReplicationIndexId()))
@@ -317,40 +319,28 @@ public class TestServer {
     NrtsearchMonitoringServerInterceptor monitoringInterceptor =
         NrtsearchMonitoringServerInterceptor.create(
             Configuration.allMetrics().withPrometheusRegistry(prometheusRegistry));
-    // On macOS/BSD, SO_REUSEADDR allows a second socket to bind to a port already in LISTEN
-    // state. Two rapid forPort(0) calls can therefore land on the same port, causing the OS
-    // to load-balance connections between the replication server (ReplicationServerImpl) and
-    // the main server (LuceneServerImpl). When the client's channel is routed to the
-    // replication server, createIndex gets UNIMPLEMENTED. Detect and retry until the main
-    // server is assigned a distinct port.
-    for (int attempt = 0; attempt < 10; attempt++) {
-      if (server != null) {
-        server.shutdown();
-        try {
-          server.awaitTermination(1, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-          Thread.currentThread().interrupt();
-        }
-        server = null;
-      }
-      try {
-        Thread.sleep(50);
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-      }
-      server =
-          ServerBuilder.forPort(configuration.getPort())
-              .addService(
-                  ServerInterceptors.intercept(
-                      serverImpl, new NrtsearchHeaderInterceptor(), monitoringInterceptor))
-              .build()
-              .start();
-      if (server.getPort() != replicationServer.getPort()) {
-        break;
-      }
-    }
+    server =
+        NettyServerBuilder.forAddress(loopbackAddress(configuration.getPort()))
+            .addService(
+                ServerInterceptors.intercept(
+                    serverImpl, new NrtsearchHeaderInterceptor(), monitoringInterceptor))
+            .build()
+            .start();
     client = new NrtsearchClient("localhost", server.getPort());
     replicationClient = new ReplicationServerClient("localhost", replicationServer.getPort());
+  }
+
+  /**
+   * Binds test servers to 127.0.0.1 rather than the wildcard address. On macOS/BSD, the JDK sets
+   * SO_REUSEADDR on server sockets, which lets another process bind 127.0.0.1 on a port that a
+   * wildcard listener already holds; that listener then receives every connection to
+   * localhost/127.0.0.1 on the port, so clients reach the wrong server (UNIMPLEMENTED, or a replica
+   * that never registers). A later bind of 127.0.0.1 on a port held by a 127.0.0.1 listener fails,
+   * and a later wildcard listener does not receive 127.0.0.1 traffic, so a loopback-bound server
+   * cannot be taken over. Clients connecting to "localhost" try 127.0.0.1 first.
+   */
+  private static InetSocketAddress loopbackAddress(int port) {
+    return new InetSocketAddress(InetAddress.getLoopbackAddress(), port);
   }
 
   private void writeDiscoveryFile(int replicationPort) throws IOException {

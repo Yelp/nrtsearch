@@ -23,6 +23,7 @@ import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.grpc.NrtsearchClient;
 import com.yelp.nrtsearch.server.grpc.NrtsearchServer;
 import java.io.IOException;
+import java.util.function.Supplier;
 import org.junit.rules.ExternalResource;
 import software.amazon.awssdk.services.s3.S3AsyncClient;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -33,25 +34,48 @@ import software.amazon.awssdk.services.s3.S3Client;
  */
 public class TestNrtsearchServer extends ExternalResource {
 
-  private final NrtsearchConfig configuration;
+  private final Supplier<NrtsearchConfig> configSupplier;
+  private final boolean retryOnBindFailure;
   private final S3Client amazonS3;
   private final S3AsyncClient amazonS3Async;
-  private final ExecutorFactory executorFactory;
+  private ExecutorFactory executorFactory;
   private NrtsearchServer server;
   private NrtsearchClient client;
 
+  /** Starts a server with {@code configuration}, whose ports are not changed. */
   public TestNrtsearchServer(
       NrtsearchConfig configuration, S3Client amazonS3, S3AsyncClient amazonS3Async) {
-    this.configuration = configuration;
+    this(() -> configuration, false, amazonS3, amazonS3Async);
+  }
+
+  /**
+   * Starts a server with a config from {@code configSupplier}. If a port in the config is taken
+   * before the server binds it, the server is started again with a new config from the supplier, so
+   * the supplier should choose its ports with {@link PortUtils#findAvailablePort()} each time.
+   */
+  public TestNrtsearchServer(
+      Supplier<NrtsearchConfig> configSupplier, S3Client amazonS3, S3AsyncClient amazonS3Async) {
+    this(configSupplier, true, amazonS3, amazonS3Async);
+  }
+
+  private TestNrtsearchServer(
+      Supplier<NrtsearchConfig> configSupplier,
+      boolean retryOnBindFailure,
+      S3Client amazonS3,
+      S3AsyncClient amazonS3Async) {
+    this.configSupplier = configSupplier;
+    this.retryOnBindFailure = retryOnBindFailure;
     this.amazonS3 = amazonS3;
     this.amazonS3Async = amazonS3Async;
-    this.executorFactory = new ExecutorFactory(configuration.getThreadPoolConfiguration());
   }
 
   @Override
   protected void before() throws Throwable {
-    this.server = createTestServer();
-    this.client = new NrtsearchClient("localhost", configuration.getPort());
+    if (retryOnBindFailure) {
+      PortUtils.retryOnBindFailure(this::startOnce);
+    } else {
+      startOnce();
+    }
   }
 
   @Override
@@ -70,13 +94,25 @@ public class TestNrtsearchServer extends ExternalResource {
     return client;
   }
 
-  private NrtsearchServer createTestServer() throws IOException {
+  private Void startOnce() throws IOException {
+    NrtsearchConfig configuration = configSupplier.get();
+    ExecutorFactory executorFactory =
+        new ExecutorFactory(configuration.getThreadPoolConfiguration());
     Injector injector =
         Guice.createInjector(
             new TestNrtsearchModule(configuration, amazonS3, amazonS3Async, executorFactory));
     NrtsearchServer server = injector.getInstance(NrtsearchServer.class);
-    server.start();
-    return server;
+    try {
+      server.start();
+    } catch (IOException e) {
+      server.stop();
+      executorFactory.close();
+      throw e;
+    }
+    this.executorFactory = executorFactory;
+    this.server = server;
+    this.client = new NrtsearchClient("localhost", configuration.getPort());
+    return null;
   }
 
   private void deleteIndexData() {

@@ -140,9 +140,8 @@ public class TlsBenchmark {
 
   private Pair startPair(Mode mode) throws Exception {
     String service = "bench-" + mode.name().toLowerCase();
-    int primaryReplicationPort = PortUtils.findAvailablePort();
-    ManagedChannel primaryChannel =
-        start(mode, service + "-primary", service, primaryReplicationPort, "PRIMARY");
+    Started primaryServer = start(mode, service + "-primary", service, 0, "PRIMARY");
+    ManagedChannel primaryChannel = primaryServer.channel();
     LuceneServerGrpc.LuceneServerBlockingStub primary = stub(mode, primaryChannel);
     primary.createIndex(CreateIndexRequest.newBuilder().setIndexName(INDEX).build());
     primary.registerFields(
@@ -169,7 +168,8 @@ public class TlsBenchmark {
     primary.commit(CommitRequest.newBuilder().setIndexName(INDEX).build());
 
     ManagedChannel replicaChannel =
-        start(mode, service + "-replica", service, primaryReplicationPort, "REPLICA");
+        start(mode, service + "-replica", service, primaryServer.replicationPort(), "REPLICA")
+            .channel();
     LuceneServerGrpc.LuceneServerBlockingStub replica = stub(mode, replicaChannel);
     long deadline = System.currentTimeMillis() + 60_000;
     while (true) {
@@ -190,23 +190,41 @@ public class TlsBenchmark {
     return new Pair(primary, primaryAsync, replica);
   }
 
-  /** Starts a server and returns a channel to its client port. */
-  private ManagedChannel start(
+  /** A started server's client channel, and the replication port chosen for a primary. */
+  private record Started(ManagedChannel channel, int replicationPort) {}
+
+  /**
+   * Starts a server and returns a channel to its client port. The client port, and a primary's
+   * replication port (which goes in the replica's config), must be chosen before startup, so
+   * startup is retried with fresh ports if one is taken before the server binds it. A replica's
+   * replication port is picked by the OS; the replica reports it to the primary.
+   *
+   * @param primaryReplicationPort the primary's replication port, used only for a replica
+   */
+  private Started start(
+      Mode mode, String name, String service, int primaryReplicationPort, String role)
+      throws IOException {
+    return PortUtils.retryOnBindFailure(
+        () -> startOnce(mode, name, service, primaryReplicationPort, role));
+  }
+
+  private Started startOnce(
       Mode mode, String name, String service, int primaryReplicationPort, String role)
       throws IOException {
     boolean primary = role.equals("PRIMARY");
     int port = PortUtils.findAvailablePort();
+    int replicationPort = primary ? PortUtils.findAvailablePort() : 0;
     List<String> lines =
         new ArrayList<>(
             List.of(
                 "nodeName: " + name,
                 "serviceName: " + service,
                 "bucketName: " + BUCKET,
-                "stateDir: " + folder.newFolder(name + "_state"),
-                "indexDir: " + folder.newFolder(name + "_index"),
+                // New folders on each attempt: a failed attempt may leave an index open.
+                "stateDir: " + folder.newFolder(),
+                "indexDir: " + folder.newFolder(),
                 "port: " + port,
-                "replicationPort: "
-                    + (primary ? primaryReplicationPort : PortUtils.findAvailablePort()),
+                "replicationPort: " + replicationPort,
                 "syncInitialNrtPoint: true",
                 "stateConfig: {backendType: REMOTE, remote: {readOnly: " + !primary + "}}",
                 "indexStartConfig:",
@@ -237,7 +255,12 @@ public class TlsBenchmark {
                     S3_PROVIDER.getS3AsyncClient(),
                     executorFactory))
             .getInstance(NrtsearchServer.class);
-    server.start();
+    try {
+      server.start();
+    } catch (IOException e) {
+      server.stop();
+      throw e;
+    }
     servers.add(server);
     ChannelCredentials credentials =
         mode == Mode.PLAINTEXT
@@ -249,7 +272,7 @@ public class TlsBenchmark {
             .overrideAuthority("foo.test.google.fr")
             .build();
     channels.add(channel);
-    return channel;
+    return new Started(channel, replicationPort);
   }
 
   private static LuceneServerGrpc.LuceneServerBlockingStub stub(Mode mode, ManagedChannel channel) {
