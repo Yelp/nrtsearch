@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.server.index;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.yelp.nrtsearch.server.config.IndexPreloadConfig;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
@@ -1213,13 +1214,19 @@ public class ShardState implements Closeable {
     private final ShardState shardState;
 
     KeepAlive(ShardState shardState) {
-      this.shardState = shardState;
-      this.pingIntervalMs =
+      this(
+          shardState,
           shardState
               .indexStateManager
               .getCurrent()
               .getGlobalState()
-              .getReplicaReplicationPortPingInterval();
+              .getReplicaReplicationPortPingInterval());
+    }
+
+    @VisibleForTesting
+    KeepAlive(ShardState shardState, int pingIntervalMs) {
+      this.shardState = shardState;
+      this.pingIntervalMs = pingIntervalMs;
     }
 
     @Override
@@ -1242,14 +1249,19 @@ public class ShardState implements Closeable {
                     nrtReplicaNode.getHostPort().getPort());
           }
         } catch (InterruptedException e) {
+          // Restore the flag and stop; otherwise every later sleep throws at once and the
+          // thread busy-spins until close() is called
           Thread.currentThread().interrupt();
+          logger.info("KeepAlive thread interrupted, exiting");
+          return;
         } catch (StatusRuntimeException e) {
           logger.warn(
               String.format(
                   "Replica host: %s, binary port: %s cannot reach primary: %s",
                   nrtReplicaNode.getHostPort().getHostName(),
                   nrtReplicaNode.getHostPort().getPort(),
-                  nrtReplicaNode.getPrimaryAddress()));
+                  nrtReplicaNode.getPrimaryAddress()),
+              e);
         }
       }
     }
