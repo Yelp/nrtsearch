@@ -377,85 +377,72 @@ public class DateTimeFieldDefTest extends ServerTestCase {
     }
   }
 
+  private void assertRangeQueryParseError(
+      String field, String lower, String upper, String invalidValue, String format) {
+    StatusRuntimeException e =
+        assertThrows(
+            StatusRuntimeException.class,
+            () ->
+                doQuery(
+                    Query.newBuilder()
+                        .setRangeQuery(
+                            RangeQuery.newBuilder()
+                                .setField(field)
+                                .setLower(lower)
+                                .setUpper(upper)
+                                .build())
+                        .build(),
+                    List.of("doc_id")));
+    assertEquals(
+        String.format(
+            "INTERNAL: Error while trying to execute search for index test_index. check logs for full searchRequest.\n"
+                + "%s could not parse %s as date_time with format %s",
+            field, invalidValue, format),
+        e.getMessage());
+  }
+
   @Test
   public void testRangeQueryEpochMillisInvalidFormat() {
-
     String dateTimeValueLower = "2023-01-01";
     String dateTimeValueUpper = "2023-05-11T03:00:01.001+02:00"; // offset is not supported
-
-    try {
-      doQuery(
-          Query.newBuilder()
-              .setRangeQuery(
-                  RangeQuery.newBuilder()
-                      .setField("timestamp_strict_date_optional_time")
-                      .setLower(dateTimeValueLower)
-                      .setUpper(dateTimeValueUpper)
-                      .build())
-              .build(),
-          List.of("doc_id"));
-    } catch (RuntimeException e) {
-      assertEquals(
-          String.format(
-              "INTERNAL: Error while trying to execute search for index test_index. check logs for full searchRequest.\n"
-                  + "Text \'%s\' could not be parsed, unparsed text found at index 23",
-              dateTimeValueUpper),
-          e.getMessage());
-    }
+    assertRangeQueryParseError(
+        "timestamp_strict_date_optional_time",
+        dateTimeValueLower,
+        dateTimeValueUpper,
+        dateTimeValueUpper,
+        "strict_date_optional_time");
   }
 
   @Test
   public void testRangeQueryDateOptionalTime() {
-
     String dateTimeValueLower = "I'm not a long";
     String dateTimeValueUpper = "34234234.4234234";
-
-    try {
-      doQuery(
-          Query.newBuilder()
-              .setRangeQuery(
-                  RangeQuery.newBuilder()
-                      .setField("timestamp_epoch_millis")
-                      .setLower(dateTimeValueLower)
-                      .setUpper(dateTimeValueUpper)
-                      .build())
-              .build(),
-          List.of("doc_id"));
-    } catch (RuntimeException e) {
-      assertEquals(
-          String.format(
-              "INTERNAL: Error while trying to execute search for index test_index. check logs for full searchRequest.\n"
-                  + "For input string: \"%s\"",
-              dateTimeValueLower),
-          e.getMessage());
-    }
+    assertRangeQueryParseError(
+        "timestamp_epoch_millis",
+        dateTimeValueLower,
+        dateTimeValueUpper,
+        dateTimeValueLower,
+        "epoch_millis");
+    assertRangeQueryParseError(
+        "timestamp_epoch_millis", "1000", dateTimeValueUpper, dateTimeValueUpper, "epoch_millis");
   }
 
   @Test
   public void testRangeQueryStringDateTimeInvalidFormat() {
-
     String dateTimeValueLower = "34234234.4234234";
     String dateTimeValueUpper = "I'm not a correct date string";
-
-    try {
-      doQuery(
-          Query.newBuilder()
-              .setRangeQuery(
-                  RangeQuery.newBuilder()
-                      .setField("timestamp_string_format")
-                      .setLower(dateTimeValueLower)
-                      .setUpper(dateTimeValueUpper)
-                      .build())
-              .build(),
-          List.of("doc_id"));
-    } catch (RuntimeException e) {
-      assertEquals(
-          String.format(
-              "INTERNAL: Error while trying to execute search for index test_index. check logs for full searchRequest.\n"
-                  + "Text '%s' could not be parsed at index 0",
-              dateTimeValueLower),
-          e.getMessage());
-    }
+    assertRangeQueryParseError(
+        "timestamp_string_format",
+        dateTimeValueLower,
+        dateTimeValueUpper,
+        dateTimeValueLower,
+        "yyyy-MM-dd HH:mm:ss");
+    assertRangeQueryParseError(
+        "timestamp_string_format",
+        "2021-01-01 00:00:00",
+        dateTimeValueUpper,
+        dateTimeValueUpper,
+        "yyyy-MM-dd HH:mm:ss");
   }
 
   @Test
@@ -1362,5 +1349,41 @@ public class DateTimeFieldDefTest extends ServerTestCase {
         List.of("2000", "1000"),
         LoadedDocValues.SortedDateTimes.class,
         List.of(Instant.ofEpochMilli(1000), Instant.ofEpochMilli(2000)));
+  }
+
+  @Test
+  public void testRangeQuery_invalidEpochMillisBound() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(EPOCH_MILLIS);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                fieldDef.getRangeQuery(
+                    RangeQuery.newBuilder()
+                        .setField("test_field")
+                        .setLower("1000")
+                        .setUpper("not_a_long")
+                        .build()));
+    assertEquals(
+        "test_field could not parse not_a_long as date_time with format epoch_millis",
+        e.getMessage());
+  }
+
+  @Test
+  public void testRangeQuery_invalidDateTimeBound() {
+    DateTimeFieldDef fieldDef = searchAndDocValuesField(STRICT_DATE_OPTIONAL_TIME);
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                fieldDef.getRangeQuery(
+                    RangeQuery.newBuilder()
+                        .setField("test_field")
+                        .setLower("2021-13-01")
+                        .setUpper("2021-01-02")
+                        .build()));
+    assertEquals(
+        "test_field could not parse 2021-13-01 as date_time with format strict_date_optional_time",
+        e.getMessage());
   }
 }

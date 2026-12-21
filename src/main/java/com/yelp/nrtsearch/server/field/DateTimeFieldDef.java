@@ -133,13 +133,9 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
   public Query getRangeQuery(RangeQuery rangeQuery) {
     verifySearchableOrDocValues("Range query");
     long lower =
-        rangeQuery.getLower().isEmpty()
-            ? Long.MIN_VALUE
-            : convertDateStringToMillis(rangeQuery.getLower());
+        rangeQuery.getLower().isEmpty() ? Long.MIN_VALUE : getTimeToIndex(rangeQuery.getLower());
     long upper =
-        rangeQuery.getUpper().isEmpty()
-            ? Long.MAX_VALUE
-            : convertDateStringToMillis(rangeQuery.getUpper());
+        rangeQuery.getUpper().isEmpty() ? Long.MAX_VALUE : getTimeToIndex(rangeQuery.getUpper());
 
     if (rangeQuery.getLowerExclusive()) {
       lower = Math.addExact(lower, 1);
@@ -217,15 +213,6 @@ public class DateTimeFieldDef extends IndexableFieldDef<Instant>
     List<Long> longTerms = new ArrayList<>(textValues.size());
     textValues.forEach((s) -> longTerms.add(getTimeToIndex(s)));
     return getTermInSetQueryFromLongValues(longTerms);
-  }
-
-  private long convertDateStringToMillis(String dateString) {
-    if (dateTimeFormat.equals(EPOCH_MILLIS)) {
-      return Long.parseLong(dateString);
-    }
-    return LocalDateTime.parse(dateString, dateTimeFormatter)
-        .toInstant(ZoneOffset.UTC)
-        .toEpochMilli();
   }
 
   private void ensureUpperIsMoreThanLower(RangeQuery rangeQuery, long lower, long upper) {
