@@ -228,9 +228,6 @@ public class ShardState implements Closeable {
       reopenThreadPrimary.setName("LuceneNRTPrimaryReopen-" + name);
       reopenThreadPrimary.start();
     } else if (manager != null) {
-      if (reopenThread != null) {
-        reopenThread.close();
-      }
       reopenThread =
           new ControlledRealTimeReopenThread<>(
               writer, manager, indexState.getMaxRefreshSec(), indexState.getMinRefreshSec());
