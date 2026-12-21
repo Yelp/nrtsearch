@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.tools.nrt_utils.legacy.incremental;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.yelp.nrtsearch.tools.nrt_utils.legacy.state.LegacyStateCommandUtils;
 import java.time.Instant;
 import java.util.concurrent.Callable;
@@ -77,11 +78,20 @@ public class ListIncrementalSnapshotsCommand implements Callable<Integer> {
       defaultValue = "20")
   private int maxRetry;
 
+  private S3Client s3Client;
+
+  @VisibleForTesting
+  void setS3Client(S3Client s3Client) {
+    this.s3Client = s3Client;
+  }
+
   @Override
   public Integer call() throws Exception {
-    S3Client s3Client =
-        LegacyStateCommandUtils.createS3Client(
-            bucketName, region, credsFile, credsProfile, maxRetry);
+    if (s3Client == null) {
+      s3Client =
+          LegacyStateCommandUtils.createS3Client(
+              bucketName, region, credsFile, credsProfile, maxRetry);
+    }
 
     String resolvedSnapshotRoot =
         IncrementalCommandUtils.getSnapshotRoot(snapshotRoot, serviceName);
