@@ -46,10 +46,12 @@ import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
 import org.apache.lucene.search.MatchNoDocsQuery;
 import org.apache.lucene.search.MultiPhraseQuery;
+import org.apache.lucene.search.PrefixQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.QueryVisitor;
 import org.apache.lucene.util.BytesRef;
 import org.apache.lucene.util.StringHelper;
+import org.apache.lucene.util.automaton.ByteRunAutomaton;
 
 /**
  * Lucene query to match all documents that contain terms in the same order as a provided query,
@@ -235,8 +237,30 @@ public class MatchPhrasePrefixQuery extends Query {
     return query.build();
   }
 
+  /**
+   * Visit the query terms, in the same way as {@link MultiPhraseQuery#visit(QueryVisitor)}. Terms
+   * at the last position are prefixes that will be expanded on rewrite, so they are visited as
+   * matching all terms with that prefix, in the same way as a {@link PrefixQuery}.
+   */
   @Override
-  public void visit(QueryVisitor visitor) {}
+  public void visit(QueryVisitor visitor) {
+    if (!visitor.acceptField(field)) {
+      return;
+    }
+    QueryVisitor v = visitor.getSubVisitor(BooleanClause.Occur.MUST, this);
+    int lastIndex = termArrays.size() - 1;
+    for (int i = 0; i < lastIndex; i++) {
+      QueryVisitor sv = v.getSubVisitor(BooleanClause.Occur.SHOULD, this);
+      sv.consumeTerms(this, termArrays.get(i));
+    }
+    if (lastIndex >= 0) {
+      QueryVisitor sv = v.getSubVisitor(BooleanClause.Occur.SHOULD, this);
+      for (Term prefix : termArrays.get(lastIndex)) {
+        sv.consumeTermsMatching(
+            this, field, () -> new ByteRunAutomaton(PrefixQuery.toAutomaton(prefix.bytes()), true));
+      }
+    }
+  }
 
   private void getPrefixTerms(Set<Term> terms, final Term prefix, final IndexReader reader)
       throws IOException {
