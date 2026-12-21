@@ -33,18 +33,8 @@ RUN ./gradlew clean installDist
 
 # Debian's golang-go is Go 1.19. Go 1.24+ uses hybrid post-quantum key exchange (X25519MLKEM768)
 # by default, for both the gateway's HTTPS listener and its TLS connection to the server.
-# Use the image's own architecture: an emulated Go toolchain crashes, e.g. amd64 Go on Apple Silicon.
-ENV GO_VERSION=1.26.12
-RUN ARCH=$(dpkg --print-architecture) && \
-    case "$ARCH" in \
-      amd64) GO_SHA256=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f ;; \
-      arm64) GO_SHA256=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428 ;; \
-      *) echo "No Go checksum for $ARCH" >&2; exit 1 ;; \
-    esac && \
-    wget https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz -O /go.tar.gz && \
-    echo "${GO_SHA256}  /go.tar.gz" | sha256sum -c - && \
-    tar -C /usr/local -xzf /go.tar.gz && \
-    rm -f /go.tar.gz
+# The golang image is multi-arch, so Docker picks the build's architecture.
+COPY --from=golang:1.26.12-bookworm /usr/local/go /usr/local/go
 
 RUN mkdir /go
 ENV GOPATH /go
