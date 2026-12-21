@@ -216,31 +216,20 @@ task buildGrpcGateway(dependsOn: installDist, type: Exec) {
     args = ['-c', './build_grpc_gateway.sh']
 }
 
-//Dynamic exclude through property defined in the build.gradle file
-//e.g. to include perfTests: ./gradlew test -PincludePerfTests=true
-//e.g. default is to exclude perfTests: ./gradlew test
-test {
+// Tests that are too slow for the default test task. Run them with: ./gradlew longRunningTest
+def longRunningTestClasses = [
+    '**/IncrementalDataCleanupCommandTest.class',
+    '**/CleanupDataCommandTest.class',
+]
+
+// Settings shared by every test task in this project
+tasks.withType(Test).configureEach {
     finalizedBy 'spotlessJavaCheck'
     // Run tests sequentially to avoid S3Mock port conflicts
     maxParallelForks = 1
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     // Used by NrtsearchConfigTest
     environment(Map.of('CUSTOM_HOST', 'my_custom_host', 'VAR1', 'v1', 'VAR2', 'v2', 'VAR3', 'v3'))
-    if (project.hasProperty('longRunningTestsOnly')) {
-        include '**/IncrementalDataCleanupCommandTest.class'
-        include '**/CleanupDataCommandTest.class'
-    } else {
-        if (!project.hasProperty('includePerfTests')) {
-            exclude '**/YelpReviewsTest.class'
-            exclude '**/MergeBehaviorTests.class'
-            exclude '**/TlsBenchmark.class'
-            exclude '**/IncrementalDataCleanupCommandTest.class'
-            exclude '**/CleanupDataCommandTest.class'
-            filter {
-                excludeTestsMatching '*.NodeNameResolverAndLoadBalancingTests.testSimpleLoadBalancingAsync'
-            }
-        }
-    }
     systemProperties System.properties
     testLogging {
         events "failed"
@@ -250,7 +239,40 @@ test {
     }
 }
 
+//Dynamic exclude through property defined in the build.gradle file
+//e.g. to include perfTests: ./gradlew test -PincludePerfTests=true
+//e.g. default is to exclude perfTests: ./gradlew test
+test {
+    if (project.hasProperty('longRunningTestsOnly')) {
+        // Prefer the longRunningTest task. Kept because PR CI runs the workflow from main
+        // (gradle_main.yml uses gradle.yml@main), which still passes this property.
+        include longRunningTestClasses
+    } else if (!project.hasProperty('includePerfTests')) {
+        exclude '**/YelpReviewsTest.class'
+        exclude '**/MergeBehaviorTests.class'
+        exclude '**/TlsBenchmark.class'
+        exclude longRunningTestClasses
+        filter {
+            excludeTestsMatching '*.NodeNameResolverAndLoadBalancingTests.testSimpleLoadBalancingAsync'
+        }
+    }
+}
+
+tasks.register('longRunningTest', Test) {
+    description = 'Runs the long running tests that the test task excludes.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include longRunningTestClasses
+    // Run after the default tests when both are requested
+    mustRunAfter test
+}
+
 jacocoTestReport {
+    // Include coverage from the long running tests when they have run, without making
+    // the report depend on running them
+    executionData.from(files(layout.buildDirectory.file('jacoco/longRunningTest.exec')).filter { it.exists() })
+    mustRunAfter 'longRunningTest'
     reports {
         csv.required = true
     }
