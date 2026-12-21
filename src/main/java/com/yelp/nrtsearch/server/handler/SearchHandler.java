@@ -581,7 +581,9 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
           CompositeFieldValue v =
               getFieldForHit(
                   s, hitResponse, leaf, field, searchContext.getRetrieveFields(), storedFields);
-          values.get(hitIndex).put(field, v);
+          if (v != null) {
+            values.get(hitIndex).put(field, v);
+          }
         }
       }
       return values;
@@ -590,7 +592,7 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
     /**
      * retrieve one field (some hilited) for one hit:
      *
-     * @return
+     * @return field value, or null if the field has no value for this hit and should be omitted
      */
     private CompositeFieldValue getFieldForHit(
         IndexSearcher s,
@@ -631,13 +633,15 @@ public class SearchHandler extends Handler<SearchRequest, SearchResponse> {
         case RuntimeFieldDef runtimeFieldDef -> {
           RuntimeScript.SegmentFactory segmentFactory = runtimeFieldDef.getSegmentFactory();
           RuntimeScript values = segmentFactory.newInstance(leaf);
-          int docID = hit.getLuceneDocId() - leaf.docBase;
-          // Check if the value is available for the current document
-          if (values != null) {
-            values.setDocId(docID);
-            Object obj = values.execute();
-            ObjectToCompositeFieldTransformer.enrichCompositeField(obj, compositeFieldValue);
+          // No value is available for this segment, leave the field off the hit, the same as
+          // the serial fetch path
+          if (values == null) {
+            return null;
           }
+          int docID = hit.getLuceneDocId() - leaf.docBase;
+          values.setDocId(docID);
+          Object obj = values.execute();
+          ObjectToCompositeFieldTransformer.enrichCompositeField(obj, compositeFieldValue);
         }
         case IndexableFieldDef<?> fieldDef when fieldDef.hasDocValues() -> {
           int docID = hit.getLuceneDocId() - leaf.docBase;
