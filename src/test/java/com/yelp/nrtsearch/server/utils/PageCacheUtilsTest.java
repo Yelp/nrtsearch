@@ -15,6 +15,7 @@
  */
 package com.yelp.nrtsearch.server.utils;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -22,11 +23,17 @@ import static org.junit.Assume.assumeFalse;
 import static org.junit.Assume.assumeTrue;
 
 import com.yelp.nrtsearch.server.utils.PageCacheUtils.FileRange;
+import com.yelp.nrtsearch.server.utils.PageCacheUtils.PageCacheFile;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 import org.apache.lucene.util.Constants;
 import org.junit.Rule;
 import org.junit.Test;
@@ -66,6 +73,7 @@ public class PageCacheUtilsTest {
     assertThrows(
         IOException.class, () -> PageCacheUtils.residentPages(path, new FileRange(0, 1024)));
     assertThrows(IOException.class, PageCacheUtils::getPageSize);
+    assertThrows(IOException.class, () -> PageCacheUtils.open(path));
   }
 
   @Test
@@ -158,6 +166,167 @@ public class PageCacheUtilsTest {
         assertThrows(
             IOException.class,
             () -> PageCacheUtils.dropFromPageCache(path, List.of(new FileRange(0, 10))));
+    assertTrue(e.getMessage(), e.getMessage().startsWith("open failed for " + path));
+  }
+
+  @Test
+  public void testFileHandle_dropRanges() throws IOException {
+    PageCacheTestUtils.assumeDropSupported(folder.getRoot().toPath());
+    long pageSize = PageCacheUtils.getPageSize();
+    long size = NUM_PAGES * pageSize;
+    Path path = writeFile(size);
+    PageCacheTestUtils.assumeResident(path, new FileRange(0, size));
+
+    FileRange range1 = new FileRange(pageSize + 100, 10 * pageSize);
+    FileRange range2 = new FileRange(20 * pageSize, 5 * pageSize);
+    try (PageCacheFile file = PageCacheUtils.open(path)) {
+      assertEquals(path, file.getPath());
+      // the handle can be used for more than one call
+      file.drop(List.of(range1));
+      file.drop(List.of(range2));
+    }
+    PageCacheTestUtils.assertDroppedExceptEdgeBlocks(path, range1);
+    PageCacheTestUtils.assertDroppedExceptEdgeBlocks(path, range2);
+    PageCacheTestUtils.assertResidentOutside(path, List.of(range1, range2));
+  }
+
+  @Test
+  public void testFileHandle_dropWhileWriting() throws IOException {
+    PageCacheTestUtils.assumeDropSupported(folder.getRoot().toPath());
+    long pageSize = PageCacheUtils.getPageSize();
+    // larger than two of the largest page cache blocks, so the middle of each half must be dropped
+    long half = 3L * PageCacheTestUtils.MAX_BLOCK_PAGES * pageSize;
+    byte[] data = new byte[(int) half];
+    new Random(0).nextBytes(data);
+    Path path = folder.getRoot().toPath().resolve("writing");
+    FileRange firstHalf = new FileRange(0, half);
+    FileRange secondHalf = new FileRange(half, half);
+
+    try (FileChannel channel =
+            FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        PageCacheFile file = PageCacheUtils.open(path)) {
+      writeFully(channel, data);
+      // start write back of the dirty first half, and keep writing the file
+      file.startWriteback(firstHalf);
+      writeFully(channel, data);
+      PageCacheTestUtils.assumeResident(path, new FileRange(0, 2 * half));
+
+      // the first half is dropped while the file is still open for writing
+      file.drop(List.of(firstHalf));
+      PageCacheTestUtils.assertDroppedExceptEdgeBlocks(path, firstHalf);
+      assertEquals(
+          PageCacheTestUtils.pagesInRange(secondHalf),
+          PageCacheUtils.residentPages(path, secondHalf));
+
+      // dropped data is written to disk, writing can continue after a drop
+      writeFully(channel, data);
+    }
+    byte[] written = Files.readAllBytes(path);
+    assertEquals(3 * half, written.length);
+    for (int i = 0; i < 3; ++i) {
+      assertArrayEquals(
+          data, Arrays.copyOfRange(written, (int) (i * half), (int) ((i + 1) * half)));
+    }
+  }
+
+  private static void writeFully(FileChannel channel, byte[] data) throws IOException {
+    ByteBuffer buffer = ByteBuffer.wrap(data);
+    while (buffer.hasRemaining()) {
+      channel.write(buffer);
+    }
+  }
+
+  @Test
+  public void testFileHandle_startWriteback() throws IOException, InterruptedException {
+    PageCacheTestUtils.assumeDropSupported(folder.getRoot().toPath());
+    long pageSize = PageCacheUtils.getPageSize();
+    // each half is aligned to the largest page cache block, so no block spans both halves
+    long halfPages = PageCacheTestUtils.MAX_BLOCK_PAGES;
+    long size = 2 * halfPages * pageSize;
+    byte[] data = new byte[(int) size];
+    new Random(0).nextBytes(data);
+    Path path = folder.getRoot().toPath().resolve("writeback");
+    FileRange firstHalf = new FileRange(0, size / 2);
+    FileRange secondHalf = new FileRange(size / 2, size / 2);
+
+    try (FileChannel channel =
+            FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        PageCacheFile file = PageCacheUtils.open(path)) {
+      PageCacheTestUtils.assumeCacheStatSupported(path);
+      writeFully(channel, data);
+      // the kernel writes back dirty pages on its own after about 30 seconds
+      PageCacheTestUtils.CacheStat before =
+          PageCacheTestUtils.cacheStat(path, new FileRange(0, size));
+      assumeTrue("pages already written back: " + before, before.dirtyPages() == 2 * halfPages);
+
+      file.startWriteback(firstHalf);
+      // data outside the range is not written back. Check right away, so the kernel flusher is
+      // unlikely to have run since the file was checked as dirty.
+      PageCacheTestUtils.CacheStat other = PageCacheTestUtils.cacheStat(path, secondHalf);
+      assertEquals("second half: " + other, halfPages, other.dirtyPages());
+      // write back runs in the background, wait for the range to be clean
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+      PageCacheTestUtils.CacheStat stat = PageCacheTestUtils.cacheStat(path, firstHalf);
+      while ((stat.dirtyPages() > 0 || stat.writebackPages() > 0) && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+        stat = PageCacheTestUtils.cacheStat(path, firstHalf);
+      }
+      assertEquals("first half: " + stat, 0, stat.dirtyPages());
+      assertEquals("first half: " + stat, 0, stat.writebackPages());
+    }
+  }
+
+  @Test
+  public void testFileHandle_emptyRange() throws IOException {
+    PageCacheTestUtils.assumeDropSupported(folder.getRoot().toPath());
+    long pageSize = PageCacheUtils.getPageSize();
+    long size = NUM_PAGES * pageSize;
+    byte[] data = new byte[(int) size];
+    new Random(0).nextBytes(data);
+    Path path = folder.getRoot().toPath().resolve("empty_range");
+    FileRange fullRange = new FileRange(0, size);
+
+    try (FileChannel channel =
+            FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        PageCacheFile file = PageCacheUtils.open(path)) {
+      PageCacheTestUtils.assumeCacheStatSupported(path);
+      writeFully(channel, data);
+      PageCacheTestUtils.CacheStat before = PageCacheTestUtils.cacheStat(path, fullRange);
+      assumeTrue("pages already written back: " + before, before.dirtyPages() == NUM_PAGES);
+
+      // a zero length would mean to the end of the file for the native calls
+      file.startWriteback(new FileRange(pageSize, 0));
+      file.drop(List.of(new FileRange(pageSize, 0)));
+
+      // nothing was written back or dropped. Write back started by the calls would still be
+      // running, or would have cleaned pages.
+      PageCacheTestUtils.CacheStat after = PageCacheTestUtils.cacheStat(path, fullRange);
+      assertEquals("after: " + after, 0, after.writebackPages());
+      assertTrue("after: " + after, after.dirtyPages() > NUM_PAGES / 2);
+      assertEquals(NUM_PAGES, PageCacheUtils.residentPages(path, fullRange));
+    }
+  }
+
+  @Test
+  public void testFileHandle_closed() throws IOException {
+    assumeTrue(PageCacheUtils.isSupported());
+    Path path = writeFile(1024);
+    PageCacheFile file = PageCacheUtils.open(path);
+    file.close();
+    // closing again has no effect
+    file.close();
+    IOException e =
+        assertThrows(IOException.class, () -> file.startWriteback(new FileRange(0, 1024)));
+    assertEquals("Page cache file is closed: " + path, e.getMessage());
+    e = assertThrows(IOException.class, () -> file.drop(List.of(new FileRange(0, 1024))));
+    assertEquals("Page cache file is closed: " + path, e.getMessage());
+  }
+
+  @Test
+  public void testOpenMissingFile() {
+    assumeTrue(PageCacheUtils.isSupported());
+    Path path = folder.getRoot().toPath().resolve("missing");
+    IOException e = assertThrows(IOException.class, () -> PageCacheUtils.open(path));
     assertTrue(e.getMessage(), e.getMessage().startsWith("open failed for " + path));
   }
 }
