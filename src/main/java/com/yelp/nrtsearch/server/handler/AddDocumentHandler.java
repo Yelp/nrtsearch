@@ -651,8 +651,9 @@ public class AddDocumentHandler extends Handler<AddDocumentRequest, AddDocumentR
         throw new IllegalStateException(
             "Adding documents to an index on a replica node is not supported");
       }
-      if (documents != null)
-        IndexingMetrics.addDocumentRequestsReceived.labelValues(indexName).inc(documents.size());
+      // The iterator below drains the queue, so capture the count before indexing
+      int docCount = documents == null ? 0 : documents.size();
+      IndexingMetrics.addDocumentRequestsReceived.labelValues(indexName).inc(docCount);
       long ns_start = System.nanoTime();
       shardState.writer.addDocuments(
           (Iterable<Document>)
@@ -677,10 +678,13 @@ public class AddDocumentHandler extends Handler<AddDocumentRequest, AddDocumentR
                       return nextDoc;
                     }
                   });
-      if (documents != null && documents.size() >= 1) {
-        IndexingMetrics.addDocumentLatency
-            .labelValues(indexName)
-            .observe((System.nanoTime() - ns_start) / ONE_MILLION / documents.size());
+      if (docCount > 0) {
+        // Record one sample per document, matching the updateDocument path
+        double perDocLatencyMs = (System.nanoTime() - ns_start) / ONE_MILLION / docCount;
+        var latency = IndexingMetrics.addDocumentLatency.labelValues(indexName);
+        for (int i = 0; i < docCount; ++i) {
+          latency.observe(perDocLatencyMs);
+        }
       }
     }
 
