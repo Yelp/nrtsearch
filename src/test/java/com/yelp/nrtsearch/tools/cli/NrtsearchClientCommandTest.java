@@ -15,8 +15,14 @@
  */
 package com.yelp.nrtsearch.tools.cli;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
+import com.yelp.nrtsearch.server.Version;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.junit.Test;
 import picocli.CommandLine;
@@ -45,5 +51,36 @@ public class NrtsearchClientCommandTest {
   public void testNoApiKeyNoHeader() {
     // Assumes NRTSEARCH_API_KEY isn't set in the test environment.
     assertEquals(Map.of("nrtsearch-trace", "abc"), metadata("-M", "nrtsearch-trace=abc"));
+  }
+
+  /** Run the base command and return what it printed to stdout. */
+  private static String runAndCaptureStdout(String... args) {
+    PrintStream originalOut = System.out;
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    try (PrintStream capture = new PrintStream(out, true, StandardCharsets.UTF_8)) {
+      System.setOut(capture);
+      assertEquals(0, new CommandLine(new NrtsearchClientCommand()).execute(args));
+    } finally {
+      System.setOut(originalOut);
+    }
+    return out.toString(StandardCharsets.UTF_8);
+  }
+
+  @Test
+  public void testPrintVersion() {
+    assertEquals(Version.CURRENT.toString(), runAndCaptureStdout("--version").strip());
+  }
+
+  @Test
+  public void testNoCommandPrintsUsage() {
+    String output = runAndCaptureStdout();
+    assertTrue(output, output.contains("Usage: nrtsearch_client"));
+    assertTrue(output, output.contains("liveSettingsV2"));
+  }
+
+  @Test
+  public void testVersionProvider() {
+    assertArrayEquals(
+        new String[] {Version.CURRENT.toString()}, new VersionProvider().getVersion());
   }
 }
