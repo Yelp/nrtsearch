@@ -61,10 +61,11 @@ Findings from reading `ObjectFieldDef`, `AddDocumentHandler`, `IndexState`, `Que
 | Type split | Separate `OBJECT_V2` and `NESTED` types, like Elasticsearch. |
 | Relationship to existing nested APIs | Extend `NestedQuery`, `queryNestedPath`, `InnerHit`, `ChildFilter`, `_CHILDREN.` and `_PARENT.` to multi-level scopes. `OBJECT nestedDoc=true` keeps working as the one-level case. |
 | Input format | JSON strings in `AddDocumentRequest.MultiValuedField.value`, as today. Parsed with a Jackson streaming parser. |
-| Stored field format | The original JSON bytes as received, returned unchanged. |
+| Stored field format | The original JSON bytes as received, returned unchanged, minus any `NESTED` content kept at child level. |
 | Doc values format | Typed protobuf wire encoding (below), read lazily through a `java.util.Map` view. |
 | Multi-level NESTED | In scope for the first version. |
-| Inner-hit source | A per-field option: a fragment stored in each child document (`storeChildSource`), otherwise cut out of the root's doc values or stored JSON. |
+| Where `NESTED` content is kept | A per-field location for stored values and for doc values: `PARENT` (default), `CHILD` or `BOTH`. Fixed when the field is created. |
+| Retrieval | Each level returns only the data it holds. Content kept at `CHILD` is never reassembled into the parent's value. Clients get it through inner hits, which gain a nested identity. |
 | `include_in_parent` / `include_in_root` | In the first version. Copies the searchable index and the doc values (Elasticsearch semantics). |
 | Unmapped keys | `unmappedKeys: IGNORE` (default) or `STRICT`. No dynamic mapping. |
 | Deferred | Nested sort, nested and reverse-nested aggregations, inner hits attached to `NestedQuery`, partial retrieval, dotted-key expansion. None of them changes the index structure. |
@@ -75,9 +76,11 @@ Each place an object is kept uses one format, whichever type wrote it.
 
 | Where it's kept | Format | Used by |
 |---|---|---|
-| Root stored field (`store`) | Original JSON | `OBJECT_V2` values and `NESTED` arrays returned with root hits |
-| Root binary doc values (`storeDocValues`) | Typed wire encoding | Scoring scripts and root-level reads of `NESTED` arrays |
-| Child stored field (`storeChildSource`) | JSON fragment, a byte range of the input | `NESTED` inner hits |
+| Stored field (`store`), at the root or in a nested document | Original JSON, with `CHILD`-only content cut out | Values returned with root hits and inner hits |
+| Binary doc values (`storeDocValues`), at the root or in a nested document | Typed wire encoding, with `CHILD`-only content cut out | Scoring scripts at that level |
+
+Cutting content out of the stored JSON is a byte copy around the removed key and value, with
+nothing re-encoded. No placeholder is left behind: the key is simply absent from that level.
 
 Both stored and doc-values bytes start with a one-byte format version, so the format can change
 later (for example a key-offset index for wide objects, or a Smile variant) without rewriting the
@@ -125,6 +128,11 @@ view:
   Numbers become doubles there.
 - The bytes are copied for each document, because Lucene reuses its doc-values buffer between
   documents.
+- In a child-scope context (script scoring inside `nested(a)`, inner hits at `a`, or
+  `queryNestedPath=a`), `doc['a']` is the current element. When the doc values location is `CHILD`
+  or `BOTH`, it's read from the child document. When it's `PARENT`, it's derived from the doc
+  values of the level that holds the element (see "Content location"), read once per holding
+  document and cached across its children. The reader skips to the element by `_nested_offset`.
 
 ## Evidence: encoding benchmark
 
@@ -179,7 +187,9 @@ Every nested document gets:
 - `_nested_path`: the full path, such as `a.b`.
 - The root's id field, always, so a delete by id reaches the whole block.
 - `_nested_offset`: the element's index in its parent array.
-- Its own child fields. With `storeChildSource`, it also gets its JSON fragment as a stored field.
+- Its own child fields.
+- Its own element as a stored field and as doc values, when the field's locations say so (see
+  "Content location").
 
 New documents don't need `_parent_offset`. Old `OBJECT nestedDoc=true` documents keep it.
 
@@ -207,15 +217,48 @@ that is set.
   path.
 - A path that isn't below the current scope is rejected with an error naming both paths.
 
-### Inner-hit source
+### Content location
 
-An inner hit returns the matched child's JSON from the first source available:
+Each `NESTED` field has a location for its stored values (`storeLocation`) and for its doc values
+(`docValuesLocation`). Each applies only when `store` or `storeDocValues` is set.
 
-1. The child's stored fragment, when `storeChildSource` is set. It's returned as-is.
-2. The root's typed doc values. The reader skips to the element using the chain of
-   `_nested_offset` values, then converts only the fragment to JSON.
-3. The root's stored JSON. A Jackson streaming parse finds the element's byte range, which is
-   copied unchanged.
+| Location | Parent's value | Each child document |
+|---|---|---|
+| `PARENT` (default) | Includes the field's array | Nothing for this field |
+| `CHILD` | The field's key is cut out | Holds its own element |
+| `BOTH` | Includes the field's array | Holds its own element |
+
+An element held in a child document excludes any of its own `NESTED` content whose location is
+`CHILD`. So with `CHILD` at every level, each piece of nested content is kept exactly once.
+
+The holder of an element at path `p` is its own document when `p`'s location is `CHILD` or `BOTH`.
+When it's `PARENT`, the holder is whatever holds `p`'s parent, which is the root for a top-level
+field.
+
+Retrieval at any level returns only what that level holds, with nothing reassembled:
+
+- A root hit retrieving field `a` returns the root's value. With `CHILD`, a top-level `NESTED`
+  field has no value at the root.
+- An inner hit retrieving `a` at path `a` returns the element:
+  - straight from the child document's stored value when it holds one;
+  - otherwise cut out of the holder's stored JSON. A Jackson streaming parse follows the
+    `_nested_offset` chain to the element's byte range, which is copied unchanged;
+  - otherwise converted from the holder's doc values. The reader skips to the element by its
+    length prefixes and converts only that fragment.
+- Locations can only be set when the field is created.
+
+### Inner hits for child content
+
+Inner hits are how clients get content kept at `CHILD`:
+
+- `InnerHit.top_hits` may be up to `nestedObjectsLimit`, so all children can be returned.
+- `_nested_offset` can be used in `InnerHit.query_sort`, so children come back in array order.
+- Each inner hit carries a `NestedIdentity`: its path, its `_nested_offset`, and its parent's
+  identity, and so on up to the root (for example `a.b[2]` under `a[0]`). The server builds it from
+  the bitsets and `_nested_offset`.
+- With more than one level at `CHILD`, a client can ask for `query_nested_path=a.b` from the root
+  and use the identity chain to place each `a.b` element under its `a`. Inner hits nested inside
+  other inner hits are deferred.
 
 ### `include_in_parent` and `include_in_root`
 
@@ -270,15 +313,19 @@ This fixes the orphan bug for both the old and the new nested types.
 
 - `FieldType`: add `OBJECT_V2`, `NESTED`.
 - `Field`: add `UnmappedKeys unmappedKeys` (`IGNORE`, `STRICT`), `bool includeInParent`,
-  `bool includeInRoot`, `bool storeChildSource`.
+  `bool includeInRoot`, and `ContentLocation storeLocation` and `ContentLocation docValuesLocation`
+  (`PARENT`, `CHILD`, `BOTH`).
 - Index settings: add `nestedObjectsLimit` and `nestedDepthLimit`.
 
 `search.proto`:
 
 - `SearchResponse.Hit.FieldValue`: add `string jsonValue`, set from the stored bytes after the
   version byte with `setJsonValueBytes`, so nothing is decoded.
-- `NestedQuery`, `InnerHit`, `ChildFilter` and `queryNestedPath` keep their message shapes. Their
-  meaning is generalized as described above.
+- `SearchResponse.Hit`: add an optional `NestedIdentity nestedIdentity` (`string path`,
+  `int32 offset`, `NestedIdentity parent`), set on inner hits.
+- `InnerHit.top_hits` may be up to `nestedObjectsLimit`, and `query_sort` accepts `_nested_offset`.
+- `NestedQuery`, `InnerHit`, `ChildFilter` and `queryNestedPath` otherwise keep their message
+  shapes. Their meaning is generalized as described above.
 
 When an object field has only doc values, retrieval converts the typed bytes to JSON. That's
 correct but slower than reading a stored field.
@@ -287,12 +334,14 @@ correct but slower than reading a stored field.
 
 | Unit | Responsibility |
 |---|---|
-| `ObjectValueParser` | Single Jackson streaming pass per value. Produces child values, typed doc-values bytes and child fragment byte ranges. Enforces `unmappedKeys`, `multiValued`, limits and path-qualified errors. |
+| `ObjectValueParser` | Single Jackson streaming pass per value. Produces child values, and the stored and doc-values bytes for each level with `CHILD`-only content cut out. Enforces `unmappedKeys`, `multiValued`, limits and path-qualified errors. |
 | `ObjectWireMap` / `ObjectWireList` | Lazy read-only views over the typed bytes, plus `asStruct()` and conversion to JSON. |
 | `ObjectV2DocValues` | `LoadedDocValues<Map<String,Object>>`. Copies each document's bytes and exposes the view. |
 | `AbstractObjectV2FieldDef` | Shared base: child field registration, stored JSON, doc values. |
 | `ObjectV2FieldDef` | Flattens mapped children into the enclosing document. |
-| `NestedFieldDef` | Builds child documents in block order, and handles `include_in_*`, `storeChildSource` and the nested meta fields. |
+| `NestedFieldDef` | Builds child documents in block order, and handles `include_in_*`, content locations and the nested meta fields. |
+| Element extraction | Finds an element in its holder's stored JSON or doc values by following the `_nested_offset` chain. Used by inner hits and child-scope `doc['a']`. |
+| `NestedIdentity` builder | Builds the path and offset chain for inner-hit results from the bitsets and `_nested_offset`. |
 | `NestedScope` | Interface for anything that defines a nested level: `NestedFieldDef`, and `ObjectFieldDef` when `nestedDoc=true`. Replaces the `isNestedDoc()` checks in `IndexState`, `FieldAndFacetState`, `SearchRequestProcessor` and `SegmentDocLookup`. |
 | Nested scope in `QueryContext` | Current nested path. Used by `NestedQuery`, inner hits, `_PARENT.`, `_CHILDREN.` and `ChildFilter`. |
 | Delete rewrite | In `DeleteDocumentsHandler` and `DeleteByQueryHandler`, for indexes with nested fields. |
@@ -308,13 +357,16 @@ correct but slower than reading a stored field.
 ## Testing
 
 - `ObjectValueParser`: exact precision for large longs and epoch millis, `STRICT` errors with
-  paths, `multiValued`, limits, nulls, and fragment byte ranges.
+  paths, `multiValued`, limits, nulls, and the bytes for each level with `CHILD` content cut out.
 - `ObjectWireMap`: comparison against Jackson and `Struct` on generated data, lazy `get` and
   iteration, the key index for wide objects, and `asStruct()`.
 - Server tests (`ServerTestCase` style):
   - multi-level `NestedQuery` at each scope, and scope errors;
   - `queryNestedPath` and inner hits at each level;
-  - inner-hit source from each of the three sources;
+  - retrieval at the root and in inner hits for each location (`PARENT`, `CHILD`, `BOTH`), with
+    mixed locations across levels, including that `CHILD` content is absent from parent values;
+  - `NestedIdentity` chains, `top_hits` up to the limit, and sorting by `_nested_offset`;
+  - child-scope `doc['a']` from child doc values and derived from the holder's doc values;
   - `include_in_*` queries and doc values at each level, and rejected mappings;
   - `_PARENT.`, `_CHILDREN.` and `ChildFilter` across levels;
   - updates that replace whole blocks.
@@ -326,5 +378,6 @@ correct but slower than reading a stored field.
 ## Out of scope for this version
 
 Nested sort, nested and reverse-nested aggregations, inner hits attached to `NestedQuery`,
+inner hits nested inside other inner hits, reassembling `CHILD` content into parent values,
 partial retrieval of object sub-paths, dotted-key expansion, dynamic mapping, and a flattened or
 flat-object type. None of these needs a change to the index structure.
