@@ -389,19 +389,46 @@ public abstract class BlendedTermQuery extends Query {
 
   public static BlendedTermQuery dismaxBlendedQuery(
       Term[] terms, final float[] boosts, final float tieBreakerMultiplier) {
-    return new BlendedTermQuery(terms, boosts) {
-      @Override
-      protected Query topLevelQuery(Term[] terms, TermStates[] ctx, int[] docFreqs, int maxDoc) {
-        List<Query> queries = new ArrayList<>(ctx.length);
-        for (int i = 0; i < terms.length; i++) {
-          Query query = new TermQuery(terms[i], ctx[i]);
-          if (boosts != null && boosts[i] != 1f) {
-            query = new BoostQuery(query, boosts[i]);
-          }
-          queries.add(query);
+    return new DisMaxBlendedTermQuery(terms, boosts, tieBreakerMultiplier);
+  }
+
+  /**
+   * Blended query that combines the term queries with a {@link DisjunctionMaxQuery}. The tie
+   * breaker multiplier affects scoring, so it is part of query equality.
+   */
+  private static class DisMaxBlendedTermQuery extends BlendedTermQuery {
+    private final float[] boosts;
+    private final float tieBreakerMultiplier;
+
+    DisMaxBlendedTermQuery(Term[] terms, float[] boosts, float tieBreakerMultiplier) {
+      super(terms, boosts);
+      this.boosts = boosts;
+      this.tieBreakerMultiplier = tieBreakerMultiplier;
+    }
+
+    @Override
+    protected Query topLevelQuery(Term[] terms, TermStates[] ctx, int[] docFreqs, int maxDoc) {
+      List<Query> queries = new ArrayList<>(ctx.length);
+      for (int i = 0; i < terms.length; i++) {
+        Query query = new TermQuery(terms[i], ctx[i]);
+        if (boosts != null && boosts[i] != 1f) {
+          query = new BoostQuery(query, boosts[i]);
         }
-        return new DisjunctionMaxQuery(queries, tieBreakerMultiplier);
+        queries.add(query);
       }
-    };
+      return new DisjunctionMaxQuery(queries, tieBreakerMultiplier);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      return super.equals(o)
+          && Float.compare(tieBreakerMultiplier, ((DisMaxBlendedTermQuery) o).tieBreakerMultiplier)
+              == 0;
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * super.hashCode() + Float.hashCode(tieBreakerMultiplier);
+    }
   }
 }
