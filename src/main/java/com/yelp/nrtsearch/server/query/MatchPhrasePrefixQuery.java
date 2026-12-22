@@ -213,7 +213,7 @@ public class MatchPhrasePrefixQuery extends Query {
     Set<Term> terms = new HashSet<>();
     for (Term term : suffixTerms) {
       getPrefixTerms(terms, term, indexSearcher.getIndexReader());
-      if (terms.size() > maxExpansions) {
+      if (terms.size() >= maxExpansions) {
         break;
       }
     }
