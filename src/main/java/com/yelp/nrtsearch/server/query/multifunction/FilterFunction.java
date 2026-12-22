@@ -139,6 +139,17 @@ public abstract class FilterFunction {
   }
 
   /**
+   * Get if this function uses the inner query score passed to {@link LeafFunction#score(int,
+   * float)}. Functions that read the score must override this to return true, so that the score is
+   * computed even when it would otherwise be ignored, such as with {@code BOOST_MODE_REPLACE}.
+   *
+   * @return if this function needs the inner query score
+   */
+  public boolean needsScores() {
+    return false;
+  }
+
+  /**
    * Get the function implementation as applies to an index leaf segment.
    *
    * @param leafContext segment context
