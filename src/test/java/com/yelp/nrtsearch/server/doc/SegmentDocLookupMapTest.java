@@ -185,6 +185,7 @@ public class SegmentDocLookupMapTest extends ServerTestCase {
   public void testGetDocValuesIOException() throws IOException {
     IOException cause = new IOException("load failed");
     IndexableFieldDef<?> fieldDef = mock(IndexableFieldDef.class);
+    when(fieldDef.hasDocValues()).thenReturn(true);
     when(fieldDef.getDocValues(any())).thenThrow(cause);
     SegmentDocLookup lookup = new SegmentDocLookup(name -> fieldDef, leaf);
     lookup.setDocId(0);
@@ -200,6 +201,7 @@ public class SegmentDocLookupMapTest extends ServerTestCase {
     LoadedDocValues<?> docValues = mock(LoadedDocValues.class);
     doThrow(cause).when(docValues).setDocId(anyInt());
     IndexableFieldDef<?> fieldDef = mock(IndexableFieldDef.class);
+    when(fieldDef.hasDocValues()).thenReturn(true);
     when(fieldDef.getDocValues(any())).thenAnswer(invocation -> docValues);
     SegmentDocLookup lookup = new SegmentDocLookup(name -> fieldDef, leaf);
     lookup.setDocId(0);
