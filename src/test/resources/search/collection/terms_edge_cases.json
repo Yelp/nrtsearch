@@ -1,0 +1,62 @@
+{
+  "indexName": "test_index",
+  "field": [
+    {
+      "name": "doc_id",
+      "type": "_ID",
+      "search": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "int_field",
+      "type": "INT",
+      "storeDocValues": true,
+      "search": true
+    },
+    {
+      "name": "int_val",
+      "type": "INT",
+      "storeDocValues": true
+    },
+    {
+      "name": "long_val",
+      "type": "LONG",
+      "storeDocValues": true
+    },
+    {
+      "name": "float_val",
+      "type": "FLOAT",
+      "storeDocValues": true
+    },
+    {
+      "name": "double_val",
+      "type": "DOUBLE",
+      "storeDocValues": true
+    },
+    {
+      "name": "atom_val",
+      "type": "ATOM",
+      "storeDocValues": true
+    },
+    {
+      "name": "atom_binary",
+      "type": "ATOM",
+      "storeDocValues": true,
+      "textDocValuesType": "TEXT_DOC_VALUES_TYPE_BINARY"
+    },
+    {
+      "name": "atom_multi",
+      "type": "ATOM",
+      "storeDocValues": true,
+      "multiValued": true
+    },
+    {
+      "name": "virtual_val",
+      "type": "VIRTUAL",
+      "script": {
+        "lang": "js",
+        "source": "int_val * 1.5"
+      }
+    }
+  ]
+}
