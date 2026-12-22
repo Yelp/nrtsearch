@@ -254,11 +254,12 @@ public class CompoundFilePreloaderTest {
       assertEquals(
           PageCacheTestUtils.pagesInRange(veqRange),
           PageCacheUtils.residentPages(cfsPath, veqRange));
-      // the evicted sub-file is not part of the preload ranges, though readahead while reading
-      // its neighbors may load some of it
+      // the evicted sub-file is not part of the preload ranges, and is not read ahead while
+      // reading its neighbors, so only blocks shared with them are resident
       for (FileRange range : preloader.getPreloadRanges(cfsName)) {
         assertFalse(overlaps(range, vecRange));
       }
+      PageCacheTestUtils.assertDroppedExceptEdgeBlocks(cfsPath, vecRange);
     }
   }
 

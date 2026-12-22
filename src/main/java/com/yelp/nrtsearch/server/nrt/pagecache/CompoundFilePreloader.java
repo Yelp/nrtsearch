@@ -19,6 +19,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.yelp.nrtsearch.server.config.PageCachePolicyConfig.Action;
 import com.yelp.nrtsearch.server.config.PageCachePolicyConfig.IndexPageCachePolicy;
 import com.yelp.nrtsearch.server.monitoring.NrtMetrics;
+import com.yelp.nrtsearch.server.utils.PageCacheUtils;
 import com.yelp.nrtsearch.server.utils.PageCacheUtils.FileRange;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -247,7 +248,16 @@ public class CompoundFilePreloader {
     return merged;
   }
 
+  /**
+   * Read ranges into the page cache. Where supported, ranges are read without OS readahead, which
+   * would otherwise load data past each range, from sub-files that may be evicted. Readahead is
+   * asynchronous, so that data can still be loading after reading returns, and after the evict pass
+   * that follows a preload (see {@link PageCachePolicyApplier#applyWithPreload}).
+   */
   private static long readRanges(Path filePath, List<FileRange> ranges) throws IOException {
+    if (PageCacheUtils.isSupported()) {
+      return PageCacheUtils.readIntoPageCache(filePath, ranges, READ_BUFFER_SIZE);
+    }
     long bytesRead = 0;
     ByteBuffer buffer = ByteBuffer.allocateDirect(READ_BUFFER_SIZE);
     try (FileChannel channel = FileChannel.open(filePath, StandardOpenOption.READ)) {

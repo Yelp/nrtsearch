@@ -160,10 +160,12 @@ public class PageCachePolicyApplier {
 
   /**
    * Evict, preload compound file ranges, and then evict again. Evicting first frees the memory used
-   * by cold data before hot data is preloaded, so preloading does not compete with it. Evicting
-   * again drops any cold data that readahead loaded while preloading. Readahead only reads within
-   * the file being read, so the second pass only covers the compound files that were preloaded, and
-   * is skipped if none were.
+   * by cold data before hot data is preloaded, so preloading does not compete with it. Preloading
+   * reads without OS readahead, so it does not load cold data, but evicting again drops any cold
+   * data that was loaded anyway, such as by other reads of the files while preloading. The second
+   * pass only covers the compound files that were preloaded, and is skipped if none were. It cannot
+   * drop data that is still being read when it runs, which is why preloading avoids readahead,
+   * since readahead completes asynchronously.
    *
    * <p>Metrics and the log line are recorded once for the batch. Times include both passes, but not
    * the preload, which is reported separately. Evicted bytes are from the first pass, since the
