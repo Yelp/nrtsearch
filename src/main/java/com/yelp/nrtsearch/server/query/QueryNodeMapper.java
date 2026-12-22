@@ -379,9 +379,10 @@ public class QueryNodeMapper {
     }
 
     // TODO: investigate using createMinShouldMatchQuery instead
+    // A single token may produce a TermQuery, FuzzyQuery or SynonymQuery, which has no clauses to
+    // apply minimum should match to
     if (matchQuery.getMinimumNumberShouldMatch() == 0
-        || query instanceof TermQuery
-        || query instanceof FuzzyQuery) {
+        || !(query instanceof BooleanQuery booleanQuery)) {
       return query;
     }
 
@@ -389,7 +390,7 @@ public class QueryNodeMapper {
         new BooleanQuery.Builder()
             .setMinimumNumberShouldMatch(matchQuery.getMinimumNumberShouldMatch());
 
-    ((BooleanQuery) query).clauses().forEach(builder::add);
+    booleanQuery.clauses().forEach(builder::add);
 
     return builder.build();
   }
