@@ -385,6 +385,13 @@ public class QueryNodeMapper {
       return query;
     }
 
+    // With the MUST operator there are no SHOULD clauses. Like Elasticsearch, ignore minimum should
+    // match in this case, since Lucene would otherwise match no documents.
+    if (((BooleanQuery) query)
+        .clauses().stream().noneMatch(clause -> clause.occur() == BooleanClause.Occur.SHOULD)) {
+      return query;
+    }
+
     BooleanQuery.Builder builder =
         new BooleanQuery.Builder()
             .setMinimumNumberShouldMatch(matchQuery.getMinimumNumberShouldMatch());
