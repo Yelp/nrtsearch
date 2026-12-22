@@ -80,6 +80,11 @@ public class ScriptFilterFunction extends FilterFunction {
   }
 
   @Override
+  public boolean needsScores() {
+    return scriptSource.needsScores();
+  }
+
+  @Override
   public LeafFunction getLeafFunction(LeafReaderContext leafContext) throws IOException {
     return new ScriptLeafFunction(leafContext);
   }
