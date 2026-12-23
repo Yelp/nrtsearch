@@ -27,16 +27,16 @@ import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
 import com.yelp.nrtsearch.server.remote.RemoteBackend;
-import com.yelp.nrtsearch.server.remote.s3.S3Backend;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import org.junit.Before;
 import org.junit.Test;
-import software.amazon.awssdk.services.s3.S3Client;
 
 public class PrimaryLeaseCreatorTest {
-  // Not S3, so the built-in store isn't registered
+  // Provides no lease store, so the built-in store isn't registered
   private static final RemoteBackend BACKEND = mock(RemoteBackend.class);
 
   /** Provides a fake lease store under the given name and records the context it was given. */
@@ -120,10 +120,12 @@ public class PrimaryLeaseCreatorTest {
   }
 
   @Test
-  public void testBuiltInS3Store() throws IOException {
-    S3Backend s3Backend = mock(S3Backend.class);
-    when(s3Backend.getS3()).thenReturn(mock(S3Client.class));
-    PrimaryLeaseCreator.initialize(haConfig("S3"), s3Backend, List.of());
+  public void testBuiltInStoreFromBackend() throws IOException {
+    RemoteBackend backend = mock(RemoteBackend.class);
+    // A quarter of the default 10s renewal interval
+    when(backend.createLeaseStore("my_service", Duration.ofMillis(2500)))
+        .thenReturn(Optional.of(mock(LeaseStore.class)));
+    PrimaryLeaseCreator.initialize(haConfig("S3"), backend, List.of());
     assertTrue(PrimaryLeaseCreator.getInstance().createLease() instanceof StoreBackedLease);
 
     IllegalArgumentException e =
@@ -131,7 +133,7 @@ public class PrimaryLeaseCreatorTest {
             IllegalArgumentException.class,
             () ->
                 PrimaryLeaseCreator.initialize(
-                    haConfig("S3"), s3Backend, List.of(new FakeLeasePlugin("S3"))));
+                    haConfig("S3"), backend, List.of(new FakeLeasePlugin("S3"))));
     assertEquals("Primary lease store S3 already exists", e.getMessage());
   }
 

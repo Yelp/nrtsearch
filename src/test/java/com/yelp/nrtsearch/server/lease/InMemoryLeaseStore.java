@@ -127,6 +127,12 @@ public class InMemoryLeaseStore implements LeaseStore {
     }
   }
 
+  /** Delete the record, as an operator or cleanup tool might. */
+  synchronized void delete() {
+    bytes = null;
+    version++;
+  }
+
   /** The stored record, read directly. */
   synchronized LeaseRecord stored() throws IOException {
     return LeaseRecord.fromBytes(bytes);

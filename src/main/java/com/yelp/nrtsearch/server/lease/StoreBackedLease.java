@@ -38,6 +38,8 @@ import org.slf4j.LoggerFactory;
  */
 public class StoreBackedLease implements PrimaryLease {
   private static final Logger logger = LoggerFactory.getLogger(StoreBackedLease.class);
+  // Version for a missing record; real versions are never empty
+  private static final String MISSING = "";
 
   private final LeaseStore store;
   private final LeaseHolder self;
@@ -101,20 +103,23 @@ public class StoreBackedLease implements PrimaryLease {
     if (landed.isPresent() && acquired(landed.get(), minEpoch)) {
       return true;
     }
+    // Timed from after the read, so the wait never starts before the record was written. A missing
+    // record waits too, since it may have been deleted while held.
+    long now = ticker.read();
+    String version = current.map(VersionedRecord::version).orElse(MISSING);
+    if (!version.equals(observedVersion)) {
+      observedVersion = version;
+      observedSinceNanos = now;
+    }
+    boolean free = current.isPresent() && current.get().record().isFree();
+    if (!free && now - observedSinceNanos < leaseDurationNanos) {
+      return false;
+    }
     if (current.isEmpty()) {
       return take(newRecord(minEpoch + 1, 0), null, minEpoch);
     }
-    // Timed from after the read, so the wait never starts before the record was written
-    long now = ticker.read();
     VersionedRecord stored = current.get();
-    if (!stored.version().equals(observedVersion)) {
-      observedVersion = stored.version();
-      observedSinceNanos = now;
-    }
     LeaseRecord record = stored.record();
-    if (!record.isFree() && now - observedSinceNanos < leaseDurationNanos) {
-      return false;
-    }
     return take(
         newRecord(Math.max(record.epoch(), minEpoch) + 1, record.sequence() + 1),
         stored.version(),

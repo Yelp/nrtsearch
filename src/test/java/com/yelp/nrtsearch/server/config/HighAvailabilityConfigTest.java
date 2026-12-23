@@ -43,7 +43,8 @@ public class HighAvailabilityConfigTest {
       "  leaseRenewalIntervalMs: " + interval,
       "  leaseRenewalDeadlineMs: " + deadline,
       "  leaseDurationMs: " + duration,
-      "  clockMarginMs: " + margin
+      "  clockMarginMs: " + margin,
+      "  candidatePollIntervalMs: 100"
     };
   }
 
@@ -100,6 +101,18 @@ public class HighAvailabilityConfigTest {
     assertInvalid(
         "must be at least twice", timings(Long.MAX_VALUE, Long.MAX_VALUE - 1, Long.MAX_VALUE, 0));
     assertInvalid("must be less than leaseDurationMs", timings(1000, Long.MAX_VALUE, 5000, 1));
+  }
+
+  @Test
+  public void testPollIntervalBelowHalfDeadline() {
+    assertEquals(
+        14_999,
+        getConfig("highAvailability:", "  candidatePollIntervalMs: 14999")
+            .getCandidatePollIntervalMs());
+    assertInvalid(
+        "candidatePollIntervalMs (15000) must be less than half of leaseRenewalDeadlineMs (30000)",
+        "highAvailability:",
+        "  candidatePollIntervalMs: 15000");
   }
 
   @Test

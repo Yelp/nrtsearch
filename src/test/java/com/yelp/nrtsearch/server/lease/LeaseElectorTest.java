@@ -115,6 +115,20 @@ public class LeaseElectorTest {
   }
 
   @Test
+  public void testCloseDuringTakeoverReleasesLease() throws IOException {
+    doAnswer(
+            invocation -> {
+              elector.close();
+              return true;
+            })
+        .when(lease)
+        .tryAcquire(7);
+    runNext();
+    verify(listener, never()).onAcquired(anyLong());
+    verify(lease).release();
+  }
+
+  @Test
   public void testHolderRenews() throws IOException {
     acquire();
     when(lease.renew()).thenReturn(true);

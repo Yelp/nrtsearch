@@ -21,19 +21,16 @@ import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.plugins.Plugin;
 import com.yelp.nrtsearch.server.plugins.PrimaryLeasePlugin;
 import com.yelp.nrtsearch.server.remote.RemoteBackend;
-import com.yelp.nrtsearch.server.remote.s3.S3Backend;
-import com.yelp.nrtsearch.server.remote.s3.S3LeaseStore;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import software.amazon.awssdk.services.s3.S3Client;
 
 /**
- * Registry of lease stores, keyed by store name: the built-in {@code S3} store, and stores provided
- * by {@link PrimaryLeasePlugin}s.
+ * Registry of lease stores, keyed by store name: the remote backend's store, registered as {@code
+ * S3}, and stores provided by {@link PrimaryLeasePlugin}s.
  */
 public class PrimaryLeaseCreator {
   private static final Logger logger = LoggerFactory.getLogger(PrimaryLeaseCreator.class);
@@ -41,18 +38,23 @@ public class PrimaryLeaseCreator {
   private static PrimaryLeaseCreator instance;
 
   private final NrtsearchConfig configuration;
-  private final Map<String, PrimaryLeasePlugin> stores = new HashMap<>();
+  private final Map<String, PrimaryLeaseProvider> stores = new HashMap<>();
+
+  /** Creates the lease for one store: the remote backend's, or a plugin's. */
+  @FunctionalInterface
+  private interface PrimaryLeaseProvider {
+    PrimaryLease create(LeaseContext context) throws IOException;
+  }
 
   private PrimaryLeaseCreator(NrtsearchConfig configuration) {
     this.configuration = configuration;
   }
 
-  private void register(PrimaryLeasePlugin plugin) {
-    String name = plugin.getLeaseStoreName();
+  private void register(String name, PrimaryLeaseProvider provider) {
     if (stores.containsKey(name)) {
       throw new IllegalArgumentException("Primary lease store " + name + " already exists");
     }
-    stores.put(name, plugin);
+    stores.put(name, provider);
   }
 
   /**
@@ -68,11 +70,11 @@ public class PrimaryLeaseCreator {
       throw new IllegalStateException("High availability is not enabled");
     }
     return getStore(haConfig.getLeaseStore())
-        .createPrimaryLease(new LeaseContext(configuration, LeaseHolder.fromConfig(configuration)));
+        .create(new LeaseContext(configuration, LeaseHolder.fromConfig(configuration)));
   }
 
-  private PrimaryLeasePlugin getStore(String name) {
-    PrimaryLeasePlugin store = stores.get(name);
+  private PrimaryLeaseProvider getStore(String name) {
+    PrimaryLeaseProvider store = stores.get(name);
     if (store == null) {
       throw new IllegalArgumentException(
           "Unknown primary lease store: " + name + ", must be one of: " + stores.keySet());
@@ -82,8 +84,8 @@ public class PrimaryLeaseCreator {
 
   /**
    * Initialize the singleton instance. Registers the built-in {@code S3} store when the remote
-   * backend is S3, and the stores from {@link PrimaryLeasePlugin}s. If high availability is
-   * enabled, also checks that the configured lease store exists.
+   * backend provides a lease store, and the stores from {@link PrimaryLeasePlugin}s. If high
+   * availability is enabled, also checks that the configured lease store exists.
    *
    * @param configuration server configuration
    * @param remoteBackend remote backend of this server
@@ -94,12 +96,26 @@ public class PrimaryLeaseCreator {
   public static void initialize(
       NrtsearchConfig configuration, RemoteBackend remoteBackend, Iterable<Plugin> plugins) {
     PrimaryLeaseCreator creator = new PrimaryLeaseCreator(configuration);
-    if (remoteBackend instanceof S3Backend s3Backend) {
-      creator.register(new S3Store(s3Backend.getS3()));
-    }
+    // A quarter of the renewal interval, so a hung renewal and its retry half an interval later
+    // both end before the deadline, which is at least twice the interval
+    Duration callTimeout =
+        Duration.ofMillis(
+            configuration.getHighAvailabilityConfig().getLeaseRenewalIntervalMs() / 4);
+    remoteBackend
+        .createLeaseStore(configuration.getServiceName(), callTimeout)
+        .ifPresent(
+            store ->
+                creator.register(
+                    HighAvailabilityConfig.DEFAULT_LEASE_STORE,
+                    context ->
+                        new StoreBackedLease(
+                            store,
+                            context.self(),
+                            context.configuration().getHighAvailabilityConfig(),
+                            Ticker.systemTicker())));
     for (Plugin plugin : plugins) {
       if (plugin instanceof PrimaryLeasePlugin leasePlugin) {
-        creator.register(leasePlugin);
+        creator.register(leasePlugin.getLeaseStoreName(), leasePlugin::createPrimaryLease);
       }
     }
     HighAvailabilityConfig haConfig = configuration.getHighAvailabilityConfig();
@@ -117,33 +133,6 @@ public class PrimaryLeaseCreator {
               + "the server runs in its configured mode");
     }
     instance = creator;
-  }
-
-  /**
-   * The built-in store: the lease lives in the server's S3 bucket, using its S3 client. It is a
-   * {@link PrimaryLeasePlugin} so it goes through the same registry, and a plugin can't reuse its
-   * name.
-   */
-  private record S3Store(S3Client s3) implements PrimaryLeasePlugin {
-    @Override
-    public String getLeaseStoreName() {
-      return HighAvailabilityConfig.DEFAULT_LEASE_STORE;
-    }
-
-    @Override
-    public PrimaryLease createPrimaryLease(LeaseContext context) {
-      NrtsearchConfig configuration = context.configuration();
-      HighAvailabilityConfig haConfig = configuration.getHighAvailabilityConfig();
-      // A quarter of the renewal interval, so a hung renewal and its retry half an interval later
-      // both end before the deadline, which is at least twice the interval
-      Duration callTimeout = Duration.ofMillis(haConfig.getLeaseRenewalIntervalMs() / 4);
-      return new StoreBackedLease(
-          new S3LeaseStore(
-              s3, configuration.getBucketName(), configuration.getServiceName(), callTimeout),
-          context.self(),
-          haConfig,
-          Ticker.systemTicker());
-    }
   }
 
   /** Get the singleton instance. */

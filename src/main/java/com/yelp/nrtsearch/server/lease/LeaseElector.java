@@ -144,6 +144,11 @@ public class LeaseElector implements Closeable {
       if (!holding) {
         if (lease.tryAcquire(minEpoch.getAsLong())) {
           holding = true;
+          if (stopped) {
+            // Closed during the takeover, so give the lease up instead of starting as primary
+            releaseLease();
+            return;
+          }
           if (!notifyAcquired()) {
             return;
           }
@@ -180,13 +185,17 @@ public class LeaseElector implements Closeable {
     } catch (RuntimeException e) {
       logger.error("Failed to start as primary, giving up the lease", e);
     }
+    releaseLease();
+    stop("Stopping the lease elector");
+    return false;
+  }
+
+  private void releaseLease() {
     try {
       lease.release();
     } catch (IOException | RuntimeException e) {
       logger.warn("Failed to release the primary lease", e);
     }
-    stop("Stopping the lease elector");
-    return false;
   }
 
   private void stop(String message) {

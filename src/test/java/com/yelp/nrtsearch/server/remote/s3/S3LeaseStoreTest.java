@@ -126,7 +126,7 @@ public class S3LeaseStoreTest {
 
   @Test
   public void testRejectedWriteIsNotWritten() throws IOException {
-    for (int status : new int[] {404, 409, 412}) {
+    for (int status : new int[] {404, 412}) {
       when(s3.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
           .thenThrow(S3Exception.builder().statusCode(status).build());
       assertTrue(String.valueOf(status), store.update(RECORD, "\"e1\"").isEmpty());
@@ -158,9 +158,12 @@ public class S3LeaseStoreTest {
 
   @Test
   public void testStoreErrorsAreIOExceptions() {
-    when(s3.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
-        .thenThrow(S3Exception.builder().statusCode(500).build());
-    assertThrows(IOException.class, () -> store.update(RECORD, "\"e1\""));
+    // A 409 from racing conditional writes may still land, so it is an error, not "not written"
+    for (int status : new int[] {409, 500}) {
+      when(s3.putObject(any(PutObjectRequest.class), any(RequestBody.class)))
+          .thenThrow(S3Exception.builder().statusCode(status).build());
+      assertThrows(String.valueOf(status), IOException.class, () -> store.update(RECORD, "\"e1\""));
+    }
     when(s3.getObjectAsBytes(any(GetObjectRequest.class)))
         .thenThrow(SdkClientException.create("unreachable"));
     assertThrows(IOException.class, store::read);

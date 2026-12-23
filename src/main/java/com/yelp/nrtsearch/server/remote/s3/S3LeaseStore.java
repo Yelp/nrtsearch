@@ -42,8 +42,9 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
  */
 public class S3LeaseStore implements LeaseStore {
   static final String LEASE_KEY_FORMAT = "%s/_ha/primary_lease";
-  // Responses to a conditional PUT that mean it was not written
-  private static final Set<Integer> NOT_WRITTEN = Set.of(404, 409, 412);
+  // Responses to a conditional PUT that mean it was not written. A 409 (racing conditional writes)
+  // is an error instead, so the write stays pending and a later read settles it.
+  private static final Set<Integer> NOT_WRITTEN = Set.of(404, 412);
   // A 404 that is a config error, not a missing lease
   private static final String NO_SUCH_BUCKET = "NoSuchBucket";
 

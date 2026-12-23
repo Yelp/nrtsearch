@@ -15,13 +15,16 @@
  */
 package com.yelp.nrtsearch.server.remote;
 
+import com.yelp.nrtsearch.server.lease.LeaseStore;
 import com.yelp.nrtsearch.server.nrt.state.NrtFileMetaData;
 import com.yelp.nrtsearch.server.nrt.state.NrtPointState;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Optional;
 
 /** Interface for interacting with service resources stored in a persistent backend. */
 public interface RemoteBackend extends PluginDownloader {
@@ -201,4 +204,15 @@ public interface RemoteBackend extends PluginDownloader {
   InputStreamWithTimestamp downloadPointState(
       String service, String indexIdentifier, UpdateIntervalContext updateIntervalContext)
       throws IOException;
+
+  /**
+   * Create a store for the Primary lease, if this backend can hold it.
+   *
+   * @param service service name
+   * @param callTimeout time limit for each store call
+   * @return lease store, or empty if this backend has none
+   */
+  default Optional<LeaseStore> createLeaseStore(String service, Duration callTimeout) {
+    return Optional.empty();
+  }
 }

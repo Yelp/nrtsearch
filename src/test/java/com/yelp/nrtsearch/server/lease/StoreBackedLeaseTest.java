@@ -24,6 +24,7 @@ import com.google.common.base.Ticker;
 import com.yelp.nrtsearch.server.config.HighAvailabilityConfig;
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
+import org.junit.Before;
 import org.junit.Test;
 
 /** Lease rules and race cases, with processes sharing one {@link InMemoryLeaseStore}. */
@@ -50,6 +51,12 @@ public class StoreBackedLeaseTest {
   private final InMemoryLeaseStore store = new InMemoryLeaseStore();
   private final FakeTicker ticker = new FakeTicker();
 
+  @Before
+  public void setup() throws IOException {
+    // Most tests start from a free lease, which is taken at once; a missing one waits first
+    store.create(LeaseRecord.freeLease(0, 0, 0));
+  }
+
   private StoreBackedLease lease(String id) {
     return lease(id, ticker);
   }
@@ -60,12 +67,40 @@ public class StoreBackedLeaseTest {
   }
 
   @Test
-  public void testFirstTakeoverCreatesLeaseAboveMinEpoch() throws IOException {
+  public void testFreeLeaseTakenAboveMinEpoch() throws IOException {
     StoreBackedLease a = lease("a");
     assertTrue(a.tryAcquire(7));
     assertTrue(a.isHeld());
     assertEquals(8, a.getEpoch());
     assertEquals("a", store.stored().holder().id());
+  }
+
+  @Test
+  public void testMissingLeaseCreatedAfterExpiry() throws IOException {
+    store.delete();
+    StoreBackedLease a = lease("a");
+    assertFalse(a.tryAcquire(7));
+    ticker.advanceMs(DURATION_MS - 1);
+    assertFalse(a.tryAcquire(7));
+    ticker.advanceMs(1);
+    assertTrue(a.tryAcquire(7));
+    assertEquals(8, a.getEpoch());
+  }
+
+  @Test
+  public void testLeaseDeletedWhileHeld() throws IOException {
+    StoreBackedLease a = lease("a");
+    a.tryAcquire(0);
+    StoreBackedLease b = lease("b");
+    b.tryAcquire(0);
+    store.delete();
+    // b waits as for any live record, while a finds out on its next renewal
+    assertFalse(b.tryAcquire(0));
+    ticker.advanceMs(1000);
+    assertFalse(a.renew());
+    assertFalse(b.tryAcquire(0));
+    ticker.advanceMs(DURATION_MS - 1000);
+    assertTrue(b.tryAcquire(0));
   }
 
   @Test
@@ -195,7 +230,7 @@ public class StoreBackedLeaseTest {
     store.beforeNextWrite = store::landDelayedWrite;
     assertTrue(b.tryAcquire(7));
     assertEquals(8, b.getEpoch());
-    assertEquals(2, store.writes());
+    assertEquals(3, store.writes());
     // The deadline counts from the first send
     ticker.advanceMs(DEADLINE_MS - 1001);
     assertTrue(b.isHeld());
@@ -210,7 +245,7 @@ public class StoreBackedLeaseTest {
     assertThrows(IOException.class, () -> a.tryAcquire(0));
     assertTrue(a.tryAcquire(0));
     assertEquals(1, a.getEpoch());
-    assertEquals(1, store.writes());
+    assertEquals(2, store.writes());
   }
 
   @Test
