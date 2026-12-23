@@ -40,12 +40,15 @@ import java.io.IOException;
  * @param epoch increases by one on every takeover; the holder uses it as its PrimaryGen
  * @param sequence increases by one on every write, so every write has different content
  * @param updatedAtMs wall-clock time of the last write, for humans only; expiry never depends on it
+ * @param token random per process, so a process can tell its own writes from those of another
+ *     process with the same holder id; null on a free lease
  */
 public record LeaseRecord(
     @JsonProperty(required = true) LeaseHolder holder,
     @JsonProperty(required = true) @JsonSetter(nulls = Nulls.FAIL) long epoch,
     @JsonProperty(required = true) @JsonSetter(nulls = Nulls.FAIL) long sequence,
-    long updatedAtMs) {
+    long updatedAtMs,
+    String token) {
 
   private static final ObjectMapper OBJECT_MAPPER = createObjectMapper();
 
@@ -65,7 +68,7 @@ public record LeaseRecord(
    * @return a free lease record
    */
   public static LeaseRecord freeLease(long epoch, long sequence, long updatedAtMs) {
-    return new LeaseRecord(null, epoch, sequence, updatedAtMs);
+    return new LeaseRecord(null, epoch, sequence, updatedAtMs, null);
   }
 
   /**

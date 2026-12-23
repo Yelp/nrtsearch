@@ -79,7 +79,8 @@ public class HighAvailabilityConfig {
    * @param leaseDurationMs how long a candidate must see the lease unchanged before taking it
    * @param clockMarginMs safety margin between the renewal deadline and the lease duration, for
    *     clocks on different hosts running at slightly different speeds
-   * @param candidatePollIntervalMs how often a candidate checks whether it can take the lease
+   * @param candidatePollIntervalMs how often a candidate checks whether it can take the lease; must
+   *     be less than half of {@code leaseRenewalDeadlineMs}
    * @throws IllegalArgumentException if any value is out of range or the timing rule is broken
    */
   public HighAvailabilityConfig(
@@ -107,6 +108,13 @@ public class HighAvailabilityConfig {
           String.format(
               "leaseRenewalDeadlineMs (%d) must be at least twice leaseRenewalIntervalMs (%d)",
               leaseRenewalDeadlineMs, leaseRenewalIntervalMs));
+    }
+    // So a candidate whose takeover response was lost reads it back before its deadline
+    if (candidatePollIntervalMs >= leaseRenewalDeadlineMs / 2) {
+      throw new IllegalArgumentException(
+          String.format(
+              "candidatePollIntervalMs (%d) must be less than half of leaseRenewalDeadlineMs (%d)",
+              candidatePollIntervalMs, leaseRenewalDeadlineMs));
     }
     if (clockMarginMs >= leaseDurationMs - leaseRenewalDeadlineMs) {
       throw new IllegalArgumentException(

@@ -23,6 +23,7 @@ import com.yelp.nrtsearch.server.concurrent.ExecutorFactory;
 import com.yelp.nrtsearch.server.config.NrtsearchConfig;
 import com.yelp.nrtsearch.server.config.ThreadPoolConfiguration;
 import com.yelp.nrtsearch.server.config.YamlConfigReader;
+import com.yelp.nrtsearch.server.lease.LeaseStore;
 import com.yelp.nrtsearch.server.monitoring.S3DownloadStreamWrapper;
 import com.yelp.nrtsearch.server.nrt.state.NrtFileMetaData;
 import com.yelp.nrtsearch.server.nrt.state.NrtPointState;
@@ -52,6 +53,7 @@ import java.util.Enumeration;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -673,6 +675,11 @@ public class S3Backend implements RemoteBackend {
 
   public S3Client getS3() {
     return s3;
+  }
+
+  @Override
+  public Optional<LeaseStore> createLeaseStore(String service, Duration callTimeout) {
+    return Optional.of(new S3LeaseStore(s3, serviceBucket, service, callTimeout));
   }
 
   public S3AsyncClient getS3Async() {

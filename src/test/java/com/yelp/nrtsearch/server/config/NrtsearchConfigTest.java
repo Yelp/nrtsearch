@@ -407,6 +407,20 @@ public class NrtsearchConfigTest {
   }
 
   @Test
+  public void testHighAvailabilityIdentitySet() {
+    NrtsearchConfig config =
+        getForConfig(
+            String.join(
+                "\n",
+                "nodeName: n1",
+                "hostName: host-a",
+                "serviceName: svc",
+                "highAvailability:",
+                "  enabled: true"));
+    assertTrue(config.getHighAvailabilityConfig().isEnabled());
+  }
+
+  @Test
   public void testHighAvailabilityNeedsNodeName() {
     assertHighAvailabilityInvalid("nodeName", "nodeName: main", "hostName: host-a");
     assertHighAvailabilityInvalid("nodeName", "nodeName: \"  \"", "hostName: host-a");
@@ -419,5 +433,13 @@ public class NrtsearchConfigTest {
     // hostName left unset falls back to the default localhost
     assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"");
     assertHighAvailabilityInvalid("hostName", "nodeName: \"server_foo\"", "hostName: \"\"");
+  }
+
+  @Test
+  public void testHighAvailabilityNeedsServiceName() {
+    // serviceName left unset falls back to the default
+    assertHighAvailabilityInvalid("serviceName", "nodeName: n1", "hostName: host-a");
+    assertHighAvailabilityInvalid(
+        "serviceName", "nodeName: n1", "hostName: host-a", "serviceName: \"\"");
   }
 }

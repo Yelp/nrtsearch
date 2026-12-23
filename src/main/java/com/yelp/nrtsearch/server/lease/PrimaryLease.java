@@ -35,11 +35,13 @@ import java.util.Optional;
  *   <li><b>No takeover of a live lease.</b> A lease is taken only once it is free (given up) or has
  *       expired. A record with this process's own holder id is no exception: holder ids aren't
  *       guaranteed unique per process, so a restarted holder waits for expiry like any candidate.
+ *       Only a takeover this process wrote itself, found stored after its response was lost, is
+ *       held without waiting, and only if its epoch is still greater than {@code minEpoch}.
  *   <li><b>Epochs.</b> A takeover writes epoch {@code max(stored epoch, minEpoch) + 1}, so the
  *       epoch only grows.
  *   <li><b>Local deadline.</b> {@link #isHeld()} turns false at the renewal deadline, measured on
  *       the monotonic clock from when the last successful renewal (or the takeover) was
- *       <em>sent</em>.
+ *       <em>sent</em>. For a write whose response was lost, that is its first send.
  *   <li><b>Loss is final.</b> Once the lease is lost, {@link #isHeld()} and {@link #renew()} keep
  *       returning false until a new {@link #tryAcquire(long)} succeeds.
  * </ul>
@@ -56,13 +58,15 @@ public interface PrimaryLease {
   Optional<LeaseRecord> read() throws IOException;
 
   /**
-   * Try to take the lease. Succeeds only if the lease is free, or has expired as defined above. If
-   * the lease doesn't exist yet, it is created and taken in the same call. On success the new epoch
-   * is {@code max(stored epoch, minEpoch) + 1}, or {@code minEpoch + 1} for a new lease.
+   * Try to take the lease. Succeeds only if the lease is free, or has expired as defined above. A
+   * missing lease counts as expired only after the same wait, since it may have been deleted while
+   * held; it is then created and taken in the same call. On success the new epoch is {@code
+   * max(stored epoch, minEpoch) + 1}, or {@code minEpoch + 1} for a new lease.
    *
    * @param minEpoch the new epoch must be greater than this value, for example the PrimaryGen
    *     already stored in the remote backend
-   * @return true if this process now holds the lease
+   * @return true if this process now holds the lease; true without a store call if it already does,
+   *     as {@code minEpoch} only applies to a takeover
    * @throws IOException on store errors
    */
   boolean tryAcquire(long minEpoch) throws IOException;
