@@ -38,6 +38,7 @@ import org.apache.lucene.search.Query;
 import org.apache.lucene.search.QueryVisitor;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.util.ArrayUtil;
+import org.apache.lucene.util.IOSupplier;
 import org.apache.lucene.util.InPlaceMergeSorter;
 
 /*
@@ -190,7 +191,7 @@ public abstract class BlendedTermQuery extends Query {
     int df = termContext.docFreq();
     long ttf = sumTTF;
     for (int i = 0; i < len; i++) {
-      TermState termState = termContext.get(leaves.get(i)).get();
+      TermState termState = getTermState(termContext, leaves.get(i));
       if (termState == null) {
         continue;
       }
@@ -215,7 +216,7 @@ public abstract class BlendedTermQuery extends Query {
     }
     TermStates newCtx = new TermStates(readerContext);
     for (int i = 0; i < len; ++i) {
-      TermState termState = ctx.get(leaves.get(i)).get();
+      TermState termState = getTermState(ctx, leaves.get(i));
       if (termState == null) {
         continue;
       }
@@ -224,6 +225,16 @@ public abstract class BlendedTermQuery extends Query {
       newTTF = 0;
     }
     return newCtx;
+  }
+
+  /**
+   * Get the term state for a leaf. {@link TermStates#get(LeafReaderContext)} returns a null
+   * supplier when the leaf does not contain the term.
+   */
+  private static TermState getTermState(TermStates termStates, LeafReaderContext leaf)
+      throws IOException {
+    IOSupplier<TermState> supplier = termStates.get(leaf);
+    return supplier == null ? null : supplier.get();
   }
 
   public List<Term> getTerms() {
