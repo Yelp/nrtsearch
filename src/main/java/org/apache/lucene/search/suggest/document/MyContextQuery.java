@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeSet;
 import org.apache.lucene.analysis.miscellaneous.ConcatenateGraphFilter;
 import org.apache.lucene.search.IndexSearcher;
@@ -245,6 +246,22 @@ public class MyContextQuery extends ContextQuery {
       this.boost = boost;
       this.exact = exact;
     }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) {
+        return true;
+      }
+      if (!(o instanceof ContextMetaData that)) {
+        return false;
+      }
+      return Float.compare(boost, that.boost) == 0 && exact == that.exact;
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Float.hashCode(boost) + Boolean.hashCode(exact);
+    }
   }
 
   private static class ContextCompletionWeight extends CompletionWeight {
@@ -330,14 +347,28 @@ public class MyContextQuery extends ContextQuery {
     }
   }
 
+  /**
+   * The inner {@link PrefixCompletionQuery} and {@link FuzzyCompletionQuery} do not support equals
+   * or hashCode, and their analyzer cannot be compared, so the inner query is compared by identity.
+   */
   @Override
   public boolean equals(Object o) {
-    throw new UnsupportedOperationException();
+    if (this == o) {
+      return true;
+    }
+    if (!sameClassAs(o)) {
+      return false;
+    }
+    MyContextQuery that = (MyContextQuery) o;
+    return innerQuery == that.innerQuery
+        && matchAllContexts == that.matchAllContexts
+        && contexts.equals(that.contexts);
   }
 
   @Override
   public int hashCode() {
-    throw new UnsupportedOperationException();
+    return Objects.hash(
+        classHash(), System.identityHashCode(innerQuery), matchAllContexts, contexts);
   }
 
   @Override

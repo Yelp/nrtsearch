@@ -139,6 +139,12 @@ public class QueryNodeMapper {
     if (path == null || path.isEmpty()) {
       return query;
     }
+    // A completion query can only be executed on its own with a suggest collector, it does not
+    // support being a clause of a BooleanQuery. The nested path filter is also not needed, since
+    // only documents that contain the suggest field can match.
+    if (query instanceof CompletionQuery) {
+      return query;
+    }
     BooleanQuery.Builder builder = new BooleanQuery.Builder();
     builder.add(getNestedPathQuery(indexState, path), BooleanClause.Occur.FILTER);
     builder.add(query, BooleanClause.Occur.MUST);
