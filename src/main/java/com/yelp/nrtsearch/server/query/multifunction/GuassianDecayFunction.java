@@ -34,4 +34,20 @@ public class GuassianDecayFunction implements DecayFunction {
         (float) computeScore(distance, offset, scale),
         "exp(- pow(max(0.0, |" + distance + " - " + offset + "), 2.0)/ (2.0 * " + scale + ")");
   }
+
+  /** Stateless, so all instances of this decay type are equal. */
+  @Override
+  public boolean equals(Object obj) {
+    return obj != null && obj.getClass() == getClass();
+  }
+
+  @Override
+  public int hashCode() {
+    return getClass().hashCode();
+  }
+
+  @Override
+  public String toString() {
+    return "GuassianDecayFunction";
+  }
 }
