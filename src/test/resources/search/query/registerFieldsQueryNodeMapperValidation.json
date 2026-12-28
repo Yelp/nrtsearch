@@ -1,0 +1,57 @@
+{
+  "indexName": "test_index",
+  "field": [
+    {
+      "name": "doc_id",
+      "type": "_ID",
+      "search": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "text_field",
+      "type": "TEXT",
+      "search": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "atom_field",
+      "type": "ATOM",
+      "search": true,
+      "multiValued": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "int_field",
+      "type": "INT",
+      "search": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "lat_lon",
+      "type": "LAT_LON",
+      "search": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "vector_field",
+      "type": "VECTOR",
+      "storeDocValues": true,
+      "vectorDimensions": 3
+    },
+    {
+      "name": "partners",
+      "type": "OBJECT",
+      "search": true,
+      "nestedDoc": true,
+      "multiValued": true,
+      "childFields": [
+        {
+          "name": "name",
+          "type": "ATOM",
+          "search": true,
+          "storeDocValues": true
+        }
+      ]
+    }
+  ]
+}

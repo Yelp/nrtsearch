@@ -1,0 +1,19 @@
+{
+  "indexName": "suggest_index",
+  "field": [
+    {
+      "name": "doc_id",
+      "type": "_ID",
+      "search": true,
+      "storeDocValues": true
+    },
+    {
+      "name": "suggest_field",
+      "type": "CONTEXT_SUGGEST",
+      "storeDocValues": false,
+      "multiValued": false,
+      "store": true,
+      "search": false
+    }
+  ]
+}
