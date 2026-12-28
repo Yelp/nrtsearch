@@ -88,8 +88,12 @@ public class SegmentDocLookup implements Map<String, LoadedDocValues<?>> {
   }
 
   /**
-   * Check if a given field name is capable of having doc values. This does not mean there is data
-   * present, just that there can be. Handles "_PARENT." prefix for parent field access.
+   * Check if a given field name is capable of having doc values, meaning {@link #get(Object)} can
+   * load doc values for it. This does not mean there is data present, just that there can be.
+   *
+   * <p>A "_PARENT." prefixed key is only contained when the current document is nested, and a
+   * "_CHILDREN." prefixed key is only contained when child documents can be accessed and the child
+   * field name has no further prefix.
    *
    * @param key field name
    * @return if this field may have stored doc values
@@ -101,23 +105,25 @@ public class SegmentDocLookup implements Map<String, LoadedDocValues<?>> {
     }
     String fieldName = key.toString();
 
-    if (fieldName.startsWith(CHILDREN_FIELD_PREFIX)) {
-      if (parentBitSetProducer == null) {
-        return false;
-      }
-      fieldName = fieldName.substring(CHILDREN_FIELD_PREFIX.length());
-    }
-
-    if (fieldName.startsWith(PARENT_FIELD_PREFIX)) {
-      fieldName = fieldName.substring(PARENT_FIELD_PREFIX.length());
-    }
-
     try {
-      FieldDef field = fieldDefLookup.apply(fieldName);
-      return field instanceof IndexableFieldDef && ((IndexableFieldDef<?>) field).hasDocValues();
+      if (fieldName.startsWith(CHILDREN_FIELD_PREFIX)) {
+        return parentBitSetProducer != null
+            && hasDocValues(fieldName.substring(CHILDREN_FIELD_PREFIX.length()));
+      }
+      if (fieldName.startsWith(PARENT_FIELD_PREFIX)) {
+        // throws if the current document is not nested
+        return getParentLookup().containsKey(fieldName.substring(PARENT_FIELD_PREFIX.length()));
+      }
+      return hasDocValues(fieldName);
     } catch (Exception ignored) {
       return false;
     }
+  }
+
+  private boolean hasDocValues(String fieldName) {
+    FieldDef field = fieldDefLookup.apply(fieldName);
+    return field instanceof IndexableFieldDef<?> indexableFieldDef
+        && indexableFieldDef.hasDocValues();
   }
 
   @Override
@@ -166,6 +172,9 @@ public class SegmentDocLookup implements Map<String, LoadedDocValues<?>> {
       }
       if (!(fieldDef instanceof IndexableFieldDef<?> indexableFieldDef)) {
         throw new IllegalArgumentException("Field cannot have doc values: " + fieldName);
+      }
+      if (!indexableFieldDef.hasDocValues()) {
+        throw new IllegalArgumentException("Field does not have doc values enabled: " + fieldName);
       }
       try {
         docValues = indexableFieldDef.getDocValues(context);
