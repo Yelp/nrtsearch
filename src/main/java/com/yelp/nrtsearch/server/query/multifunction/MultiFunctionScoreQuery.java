@@ -242,6 +242,7 @@ public class MultiFunctionScoreQuery extends Query {
                   functionsExplanations);
         }
         expl = explainBoost(expl, factorExplanation);
+        validateFinalScore(expl.getValue().floatValue(), doc);
       }
       float curScore = expl.getValue().floatValue();
       if (!hasPassedMinScore(curScore, minScore, minExcluded)) {
@@ -323,6 +324,24 @@ public class MultiFunctionScoreQuery extends Query {
     @Override
     public boolean isCacheable(LeafReaderContext ctx) {
       return false;
+    }
+  }
+
+  /**
+   * Verify that the final score after applying functions is valid, Lucene requires scores to be
+   * non-negative and not NaN.
+   *
+   * @param finalScore final document score
+   * @param docId segment level doc id
+   * @throws RuntimeException if the score is invalid
+   */
+  static void validateFinalScore(float finalScore, int docId) {
+    if (finalScore < 0f || Float.isNaN(finalScore)) {
+      throw new RuntimeException(
+          "multi function score query returned an invalid score: "
+              + finalScore
+              + " for doc: "
+              + docId);
     }
   }
 
@@ -451,13 +470,7 @@ public class MultiFunctionScoreQuery extends Query {
       }
       double functionScore = computeFunctionScore(docId, innerQueryScore);
       float finalScore = computeFinalScore(innerQueryScore, functionScore);
-      if (finalScore < 0f || Float.isNaN(finalScore)) {
-        throw new RuntimeException(
-            "multi function score query returned an invalid score: "
-                + finalScore
-                + " for doc: "
-                + docId);
-      }
+      validateFinalScore(finalScore, docId);
       return finalScore;
     }
 
