@@ -66,6 +66,9 @@ public class PageCacheUtilsTest {
     assertThrows(
         IOException.class, () -> PageCacheUtils.residentPages(path, new FileRange(0, 1024)));
     assertThrows(IOException.class, PageCacheUtils::getPageSize);
+    assertThrows(
+        IOException.class,
+        () -> PageCacheUtils.readIntoPageCache(path, List.of(new FileRange(0, 1024)), 1024));
   }
 
   @Test
@@ -159,5 +162,55 @@ public class PageCacheUtilsTest {
             IOException.class,
             () -> PageCacheUtils.dropFromPageCache(path, List.of(new FileRange(0, 10))));
     assertTrue(e.getMessage(), e.getMessage().startsWith("open failed for " + path));
+  }
+
+  @Test
+  public void testReadIntoPageCache() throws IOException {
+    PageCacheTestUtils.assumeDropSupported(folder.getRoot().toPath());
+    long pageSize = PageCacheUtils.getPageSize();
+    // much larger than the ranges read, so readahead past them would load more pages
+    long numPages = 4L * NUM_PAGES;
+    long size = numPages * pageSize;
+    Path path = writeFile(size);
+    FileRange fullRange = new FileRange(0, size);
+    PageCacheUtils.dropFromPageCache(path, List.of(fullRange));
+    assertEquals(0, PageCacheUtils.residentPages(path, fullRange));
+
+    // unaligned ranges, read with a buffer that is not a multiple of the page size
+    FileRange range1 = new FileRange(10 * pageSize + 100, 20 * pageSize);
+    FileRange range2 = new FileRange(100 * pageSize, 5 * pageSize);
+    List<FileRange> ranges = List.of(range1, new FileRange(50 * pageSize, 0), range2);
+    long read = PageCacheUtils.readIntoPageCache(path, ranges, 3 * (int) pageSize + 7);
+    assertEquals(range1.length() + range2.length(), read);
+
+    // only pages that contain part of a range are resident, nothing is read ahead
+    for (long page = 0; page < numPages; ++page) {
+      FileRange pageRange = new FileRange(page * pageSize, pageSize);
+      boolean inRange = page >= 10 && page <= 30 || page >= 100 && page < 105;
+      assertEquals("page " + page, inRange ? 1 : 0, PageCacheUtils.residentPages(path, pageRange));
+    }
+  }
+
+  @Test
+  public void testReadIntoPageCache_errors() throws IOException {
+    assumeTrue(PageCacheUtils.isSupported());
+    long pageSize = PageCacheUtils.getPageSize();
+    Path path = writeFile(NUM_PAGES * pageSize);
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () ->
+                PageCacheUtils.readIntoPageCache(
+                    path, List.of(new FileRange((NUM_PAGES - 1) * pageSize, 2 * pageSize)), 1024));
+    assertTrue(e.getMessage(), e.getMessage().startsWith("Unexpected end of file " + path));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> PageCacheUtils.readIntoPageCache(path, List.of(new FileRange(0, 10)), 0));
+    Path missing = folder.getRoot().toPath().resolve("missing");
+    e =
+        assertThrows(
+            IOException.class,
+            () -> PageCacheUtils.readIntoPageCache(missing, List.of(new FileRange(0, 10)), 1024));
+    assertTrue(e.getMessage(), e.getMessage().startsWith("open failed for " + missing));
   }
 }

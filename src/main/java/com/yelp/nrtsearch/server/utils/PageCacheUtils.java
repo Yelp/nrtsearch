@@ -48,7 +48,10 @@ public final class PageCacheUtils {
   private static final int O_RDONLY = 0;
   // Same value on x86_64 and aarch64
   private static final int O_CLOEXEC = 0x80000;
+  private static final int POSIX_FADV_RANDOM = 1;
+  private static final int POSIX_FADV_WILLNEED = 3;
   private static final int POSIX_FADV_DONTNEED = 4;
+  private static final int EINTR = 4;
   private static final int SYNC_FILE_RANGE_WAIT_BEFORE = 1;
   private static final int SYNC_FILE_RANGE_WRITE = 2;
   private static final int SYNC_FILE_RANGE_WAIT_AFTER = 4;
@@ -157,6 +160,88 @@ public final class PageCacheUtils {
   }
 
   /**
+   * Read the given file ranges, so their pages are resident in the OS page cache. The file is read
+   * with {@code POSIX_FADV_RANDOM} advice, which disables OS readahead, so only pages that contain
+   * part of a range are read into the page cache. Reading with readahead would also start
+   * asynchronous reads past the end of each range, which can complete after the read returns. The
+   * pages of each range are requested with {@code POSIX_FADV_WILLNEED} before it is read, so reads
+   * are still queued ahead. Empty ranges are ignored.
+   *
+   * @param path file path
+   * @param ranges file ranges to read
+   * @param bufferSize size of each read, in bytes
+   * @return number of bytes read
+   * @throws IOException on error, if a range extends past the end of the file, or if page cache
+   *     operations are not supported
+   */
+  public static long readIntoPageCache(Path path, List<FileRange> ranges, int bufferSize)
+      throws IOException {
+    NativeCalls calls = getNativeCalls();
+    if (bufferSize <= 0) {
+      throw new IllegalArgumentException("Invalid buffer size: " + bufferSize);
+    }
+    long bytesRead = 0;
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment callState = arena.allocate(NativeCalls.CALL_STATE_LAYOUT);
+      MemorySegment buffer = arena.allocate(bufferSize, calls.pageSize);
+      int fd =
+          (int)
+              calls.open.invokeExact(
+                  callState, arena.allocateFrom(path.toString()), O_RDONLY | O_CLOEXEC, 0);
+      if (fd < 0) {
+        throw new IOException("open failed for " + path + ", errno: " + errno(callState));
+      }
+      try {
+        // Advice applies to this open file only, a zero length means the whole file
+        int ret = (int) calls.posixFadvise.invokeExact(fd, 0L, 0L, POSIX_FADV_RANDOM);
+        if (ret != 0) {
+          throw new IOException("posix_fadvise failed for " + path + ", errno: " + ret);
+        }
+        for (FileRange range : ranges) {
+          if (range.length() == 0) {
+            continue;
+          }
+          // Start reading the pages of the range asynchronously, so reads are queued like with
+          // readahead, but only for the range. Reading the range below waits for them.
+          ret =
+              (int)
+                  calls.posixFadvise.invokeExact(
+                      fd, range.offset(), range.length(), POSIX_FADV_WILLNEED);
+          if (ret != 0) {
+            throw new IOException("posix_fadvise failed for " + path + ", errno: " + ret);
+          }
+          long position = range.offset();
+          long end = range.offset() + range.length();
+          while (position < end) {
+            long count = Math.min(bufferSize, end - position);
+            long read = (long) calls.pread.invokeExact(callState, fd, buffer, count, position);
+            if (read < 0) {
+              int errno = errno(callState);
+              if (errno == EINTR) {
+                continue;
+              }
+              throw new IOException("pread failed for " + path + ", errno: " + errno);
+            }
+            if (read == 0) {
+              throw new IOException(
+                  "Unexpected end of file " + path + " at " + position + ", expected " + end);
+            }
+            position += read;
+          }
+          bytesRead += range.length();
+        }
+      } finally {
+        int unused = (int) calls.close.invokeExact(fd);
+      }
+      return bytesRead;
+    } catch (IOException | RuntimeException | Error e) {
+      throw e;
+    } catch (Throwable t) {
+      throw new IOException(t);
+    }
+  }
+
+  /**
    * Get the number of pages in a file range that are resident in the OS page cache.
    *
    * @param path file path
@@ -235,6 +320,7 @@ public final class PageCacheUtils {
     final MethodHandle close;
     final MethodHandle syncFileRange;
     final MethodHandle posixFadvise;
+    final MethodHandle pread;
     final MethodHandle mincore;
     final int pageSize;
 
@@ -264,6 +350,12 @@ public final class PageCacheUtils {
           linker.downcallHandle(
               lookup.find("posix_fadvise").orElseThrow(),
               FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT));
+      // ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+      pread =
+          linker.downcallHandle(
+              lookup.find("pread").orElseThrow(),
+              FunctionDescriptor.of(JAVA_LONG, JAVA_INT, ADDRESS, JAVA_LONG, JAVA_LONG),
+              captureErrno);
       // int mincore(void *addr, size_t length, unsigned char *vec)
       mincore =
           linker.downcallHandle(
