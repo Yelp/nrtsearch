@@ -165,14 +165,22 @@ public class MultiFunctionScoreQuery extends Query {
                 1.0f);
       }
     }
-    Weight innerWeight =
-        innerQuery.createWeight(
-            searcher,
-            boostMode == BoostMode.BOOST_MODE_REPLACE
-                ? ScoreMode.COMPLETE_NO_SCORES
-                : ScoreMode.COMPLETE,
-            boost);
+    // With replace boost mode the inner score is only needed if a function reads it
+    ScoreMode innerScoreMode =
+        boostMode == BoostMode.BOOST_MODE_REPLACE && !functionsNeedScores()
+            ? ScoreMode.COMPLETE_NO_SCORES
+            : ScoreMode.COMPLETE;
+    Weight innerWeight = innerQuery.createWeight(searcher, innerScoreMode, boost);
     return new MultiFunctionWeight(this, innerWeight, filterWeights);
+  }
+
+  private boolean functionsNeedScores() {
+    for (FilterFunction function : functions) {
+      if (function.needsScores()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Weight that produces scorers that modify document scores with provided functions. */
