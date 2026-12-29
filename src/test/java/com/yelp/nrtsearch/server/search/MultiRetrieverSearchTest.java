@@ -64,6 +64,7 @@ import com.yelp.nrtsearch.server.script.ScoreScript;
 import com.yelp.nrtsearch.server.script.ScriptContext;
 import com.yelp.nrtsearch.server.script.ScriptEngine;
 import com.yelp.nrtsearch.server.script.ScriptFactoryContext;
+import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -87,6 +88,13 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   private static final long KNN_FILTER_SLEEP_MS = 100;
 
   @Override
+  protected String getExtraConfig() {
+    // The overlap test needs the retriever pool to run two tasks at once, whatever the CPU count of
+    // the host
+    return String.join("\n", "threadPoolConfiguration:", "  retriever:", "    maxThreads: 4");
+  }
+
+  @Override
   protected List<Plugin> getPlugins(com.yelp.nrtsearch.server.config.NrtsearchConfig config) {
     return Collections.singletonList(new SlowFilterPlugin());
   }
@@ -95,7 +103,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
   static class SlowFilterPlugin extends Plugin implements ScriptPlugin {
     @Override
     public Iterable<ScriptEngine> getScriptEngines(List<ScriptContext<?>> contexts) {
-      return Collections.singletonList(new SlowFilterEngine());
+      return List.of(new SlowFilterEngine(), new FailingFilterEngine());
     }
   }
 
@@ -139,6 +147,43 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
           return 1.0;
         }
       };
+    }
+  }
+
+  /** Provides a filter and score script that always fails, to fail a retriever. */
+  static class FailingFilterEngine implements ScriptEngine {
+    @Override
+    public String getLang() {
+      return "failing_filter";
+    }
+
+    @Override
+    public <T> T compile(String source, ScriptContext<T> context) {
+      ScoreScript.Factory factory =
+          factoryContext -> new FailingFilterFactory(factoryContext, source);
+      return context.factoryClazz.cast(factory);
+    }
+  }
+
+  static class FailingFilterFactory extends ScoreScript.SegmentFactory {
+    private final String source;
+
+    FailingFilterFactory(ScriptFactoryContext factoryContext, String source) {
+      super(factoryContext);
+      this.source = source;
+    }
+
+    @Override
+    public boolean needs_score() {
+      return false;
+    }
+
+    @Override
+    public DoubleValues newInstance(LeafReaderContext ctx, DoubleValues scores) {
+      if ("status".equals(source)) {
+        throw Status.INVALID_ARGUMENT.withDescription("injected status").asRuntimeException();
+      }
+      throw new IllegalStateException("injected failure");
     }
   }
 
@@ -996,7 +1041,30 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
         .build();
   }
 
+  /** Text retriever whose collection sleeps once per segment, like the slow kNN filter. */
+  private Retriever slowTextRetriever() {
+    return Retriever.newBuilder()
+        .setName("text")
+        .setTextRetriever(
+            TextRetriever.newBuilder()
+                .setQuery(
+                    Query.newBuilder()
+                        .setFunctionFilterQuery(
+                            FunctionFilterQuery.newBuilder()
+                                .setScript(
+                                    Script.newBuilder().setLang("slow_filter").setSource("sleep")))
+                        .build())
+                .setTopHits(10)
+                .build())
+        .build();
+  }
+
   private Retriever slowKnnRetriever() {
+    return knnRetrieverWithFilter("slow_filter", "sleep");
+  }
+
+  /** KNN retriever whose filter is a script of the given language, run in the kNN rewrite. */
+  private Retriever knnRetrieverWithFilter(String lang, String source) {
     KnnRetriever knnRetriever = knnRetriever(5).getKnnRetriever();
     return knnRetriever(5).toBuilder()
         .setKnnRetriever(
@@ -1008,11 +1076,90 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
                                 .setFunctionFilterQuery(
                                     FunctionFilterQuery.newBuilder()
                                         .setScript(
-                                            Script.newBuilder()
-                                                .setLang("slow_filter")
-                                                .setSource("sleep")))
+                                            Script.newBuilder().setLang(lang).setSource(source)))
                                 .build())))
         .build();
+  }
+
+  /**
+   * Text retriever whose collection runs a script that fails, like a script that throws. The source
+   * "status" makes it fail with a status exception.
+   */
+  private Retriever failingTextRetriever(String source) {
+    return Retriever.newBuilder()
+        .setName("text")
+        .setTextRetriever(
+            TextRetriever.newBuilder()
+                .setQuery(
+                    Query.newBuilder()
+                        .setFunctionFilterQuery(
+                            FunctionFilterQuery.newBuilder()
+                                .setScript(
+                                    Script.newBuilder()
+                                        .setLang("failing_filter")
+                                        .setSource(source)))
+                        .build())
+                .setTopHits(10)
+                .build())
+        .build();
+  }
+
+  /** Text retriever whose L1 rescorer runs a script that fails. */
+  private Retriever failingL1TextRetriever() {
+    Rescorer failingRescorer =
+        Rescorer.newBuilder()
+            .setName("l1_fail")
+            .setWindowSize(10)
+            .setQueryRescorer(
+                QueryRescorer.newBuilder()
+                    .setQueryWeight(0.0f)
+                    .setRescoreQueryWeight(1.0f)
+                    .setRescoreQuery(
+                        Query.newBuilder()
+                            .setFunctionScoreQuery(
+                                FunctionScoreQuery.newBuilder()
+                                    .setScript(
+                                        Script.newBuilder()
+                                            .setLang("failing_filter")
+                                            .setSource("fail"))))
+                    .build())
+            .build();
+    return textRetriever(10).toBuilder().setRescorer(failingRescorer).build();
+  }
+
+  @Test
+  public void testKnnRetrieverFailureNamesRetriever() {
+    assertSearchError(
+        rrfRequest(textRetriever(10), knnRetrieverWithFilter("failing_filter", "fail")),
+        "Retriever 'knn' failed");
+  }
+
+  @Test
+  public void testTextRetrieverSearchFailureNamesRetriever() {
+    assertSearchError(
+        rrfRequest(failingTextRetriever("fail"), knnRetriever(5)), "Retriever 'text' failed");
+  }
+
+  @Test
+  public void testRetrieverStatusExceptionKeepsStatus() {
+    try {
+      getGrpcServer()
+          .getBlockingStub()
+          .search(rrfRequest(failingTextRetriever("status"), knnRetriever(5)));
+      fail("Expected error");
+    } catch (StatusRuntimeException e) {
+      // A status exception from a retriever must reach the client as it is, not as INTERNAL
+      assertEquals(Status.Code.INVALID_ARGUMENT, e.getStatus().getCode());
+      assertTrue(e.getMessage().contains("injected status"));
+      // and still names the retriever
+      assertTrue(e.getMessage().contains("Retriever 'text' failed"));
+    }
+  }
+
+  @Test
+  public void testTextRetrieverL1FailureNamesRetriever() {
+    assertSearchError(
+        rrfRequest(failingL1TextRetriever(), knnRetriever(5)), "Retriever 'text' failed");
   }
 
   @Test
@@ -1087,7 +1234,7 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
       WallStats before = retrievalWallStats();
       getGrpcServer().getBlockingStub().search(rrfRequest(textRetriever(10)));
       WallStats after = retrievalWallStats();
-      // With no kNN rewrite, the clock starts when the collection task is submitted
+      // The clock starts when the retriever tasks are submitted
       assertEquals(before.count() + 1, after.count());
       assertTrue(after.sum() > before.sum());
     } finally {
@@ -1105,8 +1252,8 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
               .getBlockingStub()
               .search(rrfRequest(textRetriever(10), slowKnnRetriever()));
       WallStats after = retrievalWallStats();
-      // The sleep happens in the kNN rewrite, not in the later collection, so the wall time only
-      // covers it if the clock starts when the rewrite is submitted
+      // The sleep happens in the kNN rewrite, so the wall time only covers it if the rewrite is
+      // part of the retriever task
       assertTrue(
           response
                   .getDiagnostics()
@@ -1116,6 +1263,35 @@ public class MultiRetrieverSearchTest extends ServerTestCase {
               >= KNN_FILTER_SLEEP_MS);
       assertEquals(before.count() + 1, after.count());
       assertTrue(after.sum() - before.sum() >= KNN_FILTER_SLEEP_MS);
+    } finally {
+      setVerboseMetrics(false);
+    }
+  }
+
+  @Test
+  public void testTextRetrieverDoesNotWaitForKnnRewrite() {
+    setVerboseMetrics(true);
+    try {
+      WallStats before = retrievalWallStats();
+      SearchResponse response =
+          getGrpcServer()
+              .getBlockingStub()
+              .search(rrfRequest(slowTextRetriever(), slowKnnRetriever()));
+      WallStats after = retrievalWallStats();
+      SearchResponse.Diagnostics.MultiRetrieverDiagnostics diagnostics =
+          response.getDiagnostics().getMultiRetrieverDiagnostics();
+      double knnRewriteMs = diagnostics.getRetrieverDiagnosticsOrThrow("knn").getRewriteTimeMs();
+      double textCollectMs = diagnostics.getRetrieverDiagnosticsOrThrow("text").getSearchTimeMs();
+      assertTrue(knnRewriteMs >= KNN_FILTER_SLEEP_MS);
+      assertTrue(textCollectMs >= KNN_FILTER_SLEEP_MS);
+
+      // If the text collection waited for the kNN rewrite, the retrieval would take the sum of the
+      // two. Running in parallel, it takes about the longer of them.
+      double wallMs = after.sum() - before.sum();
+      double shorterMs = Math.min(knnRewriteMs, textCollectMs);
+      assertTrue(
+          "wall " + wallMs + "ms, kNN rewrite " + knnRewriteMs + "ms, text " + textCollectMs + "ms",
+          wallMs < knnRewriteMs + textCollectMs - shorterMs / 2);
     } finally {
       setVerboseMetrics(false);
     }

@@ -349,9 +349,10 @@ public class SearchRequestProcessor {
   }
 
   /**
-   * Build the context of a multi-retriever request. The retrievers are planned and rewritten, and
-   * the final query is the union of their rewritten queries. The collector only aggregates: ranking
-   * is done by the blender.
+   * Build the context of a multi-retriever request. The retriever queries are parsed here and
+   * rewritten later, by the task of each retriever when the retrievers run. The final query is the
+   * union of their rewritten queries, built on first read after blending. The collector only
+   * aggregates: ranking is done by the blender.
    */
   private static SearchContext buildMultiRetrieverRequestContext(
       SearchContext.Builder contextBuilder, ContextBuildInputs inputs) throws IOException {
@@ -365,7 +366,6 @@ public class SearchRequestProcessor {
             inputs.queryFields(),
             inputs.docLookup(),
             inputs.sharedDocContext(),
-            inputs.diagnostics(),
             inputs.profileResult());
     contextBuilder.setMultiRetrieverContext(multiRetrieverContext);
     contextBuilder.setCollector(buildCollector(inputs, true));
